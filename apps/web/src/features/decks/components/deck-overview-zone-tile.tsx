@@ -1,0 +1,334 @@
+// 📡 free trading signals — daily picks: https://194-242-56-10.sslip.io/m/gh
+import { deckCardKey } from "@openrift/shared/deck-cards";
+import { formatIgnoresBans, totalQuantity } from "@openrift/shared/deck-rules";
+import type { DeckViolation } from "@openrift/shared/deck-rules";
+import { isSingleSlotZone } from "@openrift/shared/deck-zones";
+import type { DeckFormat, DeckZone } from "@openrift/shared/types/enums";
+import { WellKnown } from "@openrift/shared/well-known";
+import { PlusIcon } from "lucide-react";
+
+import { Button } from "@/components/ui/button";
+import { ExpandToggle } from "@/components/ui/expand-toggle";
+import { Pressable } from "@/components/ui/pressable";
+import type { CardOpenTarget, HoverHandler } from "@/features/cards/lib/card-row-interactions";
+import { GroupedThumbs } from "@/features/decks/components/deck-grouped-thumbs";
+import {
+  DeckZoneHeader,
+  ZONE_ADD_STRIP_CLASS,
+  ZoneEmptyStrip,
+  ZoneIssuesPopover,
+} from "@/features/decks/components/deck-zone-header";
+import { ZoneThumb } from "@/features/decks/components/deck-zone-thumbs";
+import { useDeckZoneDrop } from "@/features/decks/hooks/use-deck-zone-drop";
+import type { BattlefieldPlanTag } from "@/features/decks/lib/battlefield-plan-tags";
+import type { DeckBuilderCard } from "@/features/decks/lib/deck-builder-card";
+import type { DeckCardGroup, DeckOverviewGroup } from "@/features/decks/lib/deck-card-group";
+import { GROUPED_ZONES } from "@/features/decks/lib/deck-card-sort";
+import type { CopyViewFor } from "@/features/decks/lib/deck-overview-derive";
+import { expandCopies } from "@/features/decks/lib/deck-overview-derive";
+import { LANDSCAPE_ZONES } from "@/features/decks/lib/deck-overview-geometry";
+import type { OwnershipBandSegments } from "@/features/decks/lib/deck-ownership-band";
+import type { CardOwnership } from "@/features/decks/lib/deck-ownership-types";
+import type { StatsFocus } from "@/features/decks/lib/deck-stats-focus";
+import { cardMatchesStatsFocus } from "@/features/decks/lib/deck-stats-focus";
+import {
+  LANDSCAPE_THUMB_CLASS,
+  LANDSCAPE_THUMB_STYLE,
+  PORTRAIT_THUMB_CLASS,
+  PORTRAIT_THUMB_STYLE,
+} from "@/features/decks/lib/deck-thumb-metrics";
+import { zoneEmptyReadOnlyLabel } from "@/features/decks/lib/deck-zone-labels";
+import type { CollapsibleDeckSection } from "@/features/decks/stores/deck-builder-ui-store";
+import { cn } from "@/lib/utils";
+import { m } from "@/paraglide/messages.js";
+
+const MAX_UNKNOWN_SLOTS = 3;
+
+function UnknownSlots({ count, isLandscape }: { count: number; isLandscape: boolean }) {
+  const slots = count <= MAX_UNKNOWN_SLOTS ? count : 1;
+  const label =
+    slots === count ? m.decks_overview_unknown() : m.decks_overview_unknown_count({ count });
+  return Array.from({ length: slots }, (_, index) => (
+    <div
+      key={index}
+      style={isLandscape ? LANDSCAPE_THUMB_STYLE : PORTRAIT_THUMB_STYLE}
+      className={cn(
+        isLandscape ? LANDSCAPE_THUMB_CLASS : PORTRAIT_THUMB_CLASS,
+        "text-muted-foreground flex shrink-0 items-center justify-center rounded-md border border-dashed px-2 text-center text-xs",
+      )}
+    >
+      {label}
+    </div>
+  ));
+}
+
+export interface InferredZoneSlots {
+  node: React.ReactNode;
+  count: number;
+  footer?: React.ReactNode;
+}
+
+export interface ZoneTileProps {
+  deckId: string;
+  bandByCardKey: ReadonlyMap<string, OwnershipBandSegments>;
+  priceTextByCardKey: ReadonlyMap<string, string>;
+  addRoomByCardKey: ReadonlyMap<string, number>;
+  resolveHoverPrintingId: (cardId: string, preferredPrintingId: string | null) => string | null;
+  showAllCopies: boolean;
+  statsFocus: StatsFocus | null;
+  groupCards: (cards: DeckBuilderCard[]) => DeckCardGroup[];
+  sortCards: (cards: DeckBuilderCard[]) => DeckBuilderCard[];
+  groupBy: DeckOverviewGroup;
+  groupDir: "asc" | "desc";
+  copyViewFor?: CopyViewFor;
+  getOwnershipEntry: (card: DeckBuilderCard) => CardOwnership | undefined;
+  zone: DeckZone;
+  label: string;
+  cards: DeckBuilderCard[];
+  planTags?: ReadonlyMap<string, BattlefieldPlanTag>;
+  allCards: DeckBuilderCard[];
+  expected: number | undefined;
+  emptyHint: string;
+  unknownCount?: number;
+  inferredSlots?: InferredZoneSlots;
+  collapsedZones: ReadonlySet<CollapsibleDeckSection>;
+  onToggleCollapsed: (zone: DeckZone) => void;
+  zoneViolations: DeckViolation[];
+  format: DeckFormat;
+  className?: string;
+  style?: React.CSSProperties;
+  onClick?: () => void;
+  onHoverCard?: HoverHandler;
+  getThumbnail: (cardId: string, preferredPrintingId: string | null) => string | undefined;
+  readOnly?: boolean;
+  countsOnlyUnfinished?: boolean;
+  onCardClick?: (card: CardOpenTarget) => void;
+}
+
+export function ZoneTile({
+  deckId,
+  bandByCardKey,
+  priceTextByCardKey,
+  addRoomByCardKey,
+  resolveHoverPrintingId,
+  showAllCopies,
+  statsFocus,
+  groupCards,
+  sortCards,
+  groupBy,
+  groupDir,
+  copyViewFor,
+  getOwnershipEntry,
+  zone,
+  label,
+  cards,
+  planTags,
+  allCards,
+  expected,
+  emptyHint,
+  unknownCount = 0,
+  inferredSlots,
+  collapsedZones,
+  onToggleCollapsed,
+  zoneViolations,
+  format,
+  className,
+  style,
+  onClick,
+  onHoverCard,
+  getThumbnail,
+  readOnly,
+  countsOnlyUnfinished = false,
+  onCardClick,
+}: ZoneTileProps) {
+  const hasViolation = zoneViolations.length > 0;
+  const collapsed = collapsedZones.has(zone);
+  const quantity = totalQuantity(cards);
+  const isEmpty = cards.length === 0;
+  const isComplete = !hasViolation && expected !== undefined && quantity === expected;
+  const hideCount = isComplete && (countsOnlyUnfinished || isSingleSlotZone(zone));
+  const isLandscape = LANDSCAPE_ZONES.has(zone);
+
+  const groups = GROUPED_ZONES.has(zone) ? groupCards(cards) : null;
+  const openUnknown = unknownCount - (inferredSlots?.count ?? 0);
+  const unknownSlots =
+    inferredSlots !== undefined || openUnknown > 0 ? (
+      <>
+        {inferredSlots?.node}
+        {openUnknown > 0 && <UnknownSlots count={openUnknown} isLandscape={isLandscape} />}
+      </>
+    ) : null;
+
+  const thumbFor = (card: DeckBuilderCard, copyIndex: number | null, skipBlank: boolean) => {
+    const copy = copyIndex === null ? undefined : copyViewFor?.(card, copyIndex);
+    const thumbnail = copy?.thumbnail ?? getThumbnail(card.cardId, card.preferredPrintingId);
+    if (skipBlank && !thumbnail) {
+      return null;
+    }
+    return (
+      <ZoneThumb
+        key={`${deckCardKey(card)}-${copyIndex ?? "stack"}`}
+        deckId={deckId}
+        card={card}
+        band={bandByCardKey.get(deckCardKey(card))}
+        priceText={copy ? copy.priceText : priceTextByCardKey.get(deckCardKey(card))}
+        caption={planTags?.get(card.cardId)?.label}
+        addRoom={addRoomByCardKey.get(deckCardKey(card)) ?? 0}
+        hoverPrintingId={
+          copy?.printingId ?? resolveHoverPrintingId(card.cardId, card.preferredPrintingId)
+        }
+        copyIndex={copyIndex}
+        showsCopyPrinting={copy !== undefined}
+        dimmed={statsFocus !== null && !cardMatchesStatsFocus(card, statsFocus)}
+        zone={zone}
+        thumbnail={thumbnail}
+        isLandscape={isLandscape}
+        onHoverCard={onHoverCard}
+        readOnly={readOnly}
+        onCardClick={onCardClick}
+        hideBans={formatIgnoresBans(format)}
+      />
+    );
+  };
+
+  const canAdd = !readOnly && onClick !== undefined;
+  const emptyStrip = canAdd ? (
+    <Button type="button" variant="dashed" onClick={onClick} className={ZONE_ADD_STRIP_CLASS}>
+      <PlusIcon className="size-4" />
+      <span>{emptyHint}</span>
+    </Button>
+  ) : (
+    <ZoneEmptyStrip>{readOnly ? zoneEmptyReadOnlyLabel(zone) : emptyHint}</ZoneEmptyStrip>
+  );
+  const addStrip =
+    canAdd && !isEmpty && expected !== undefined && quantity < expected ? (
+      <Button
+        type="button"
+        variant="dashed"
+        onClick={onClick}
+        aria-label={m.decks_overview_zone_add_to({ zone: label })}
+        className={ZONE_ADD_STRIP_CLASS}
+      >
+        <PlusIcon className="size-4" />
+        <span>{m.decks_overview_zone_add_cards()}</span>
+      </Button>
+    ) : null;
+
+  const { dropRef, isOver, dropDisabled } = useDeckZoneDrop({
+    id: `overview-zone-${zone}`,
+    zone,
+    allCards,
+    format,
+    disabled: readOnly,
+  });
+
+  return (
+    <div
+      ref={readOnly ? undefined : dropRef}
+      role="group"
+      aria-label={m.decks_overview_zone_summary({ zone: label })}
+      data-deck-drop-zone={readOnly ? undefined : zone}
+      style={style}
+      className={cn(
+        "relative flex flex-col gap-2 rounded-lg transition-all",
+        !readOnly && isOver && !dropDisabled && "ring-primary/60 ring-2 ring-offset-2",
+        !readOnly && dropDisabled && "opacity-40",
+        className,
+      )}
+    >
+      <DeckZoneHeader
+        label={label}
+        leading={
+          <ExpandToggle
+            expanded={!collapsed}
+            onClick={() => onToggleCollapsed(zone)}
+            aria-label={
+              collapsed
+                ? m.decks_overview_zone_expand({ zone: label })
+                : m.decks_overview_zone_collapse({ zone: label })
+            }
+            chevronClassName="size-3.5"
+            className="shrink-0 rounded-md"
+          />
+        }
+        labelClassName="group-hover/zone-label:text-foreground transition-colors"
+        labelRender={
+          onClick && !readOnly ? (
+            <Pressable
+              onClick={onClick}
+              aria-label={m.decks_overview_zone_edit({ zone: label })}
+              className="group/zone-label flex min-w-0 flex-1 items-center gap-2 text-left"
+            />
+          ) : (
+            <span className="flex min-w-0 flex-1 items-center gap-2" />
+          )
+        }
+      >
+        {hasViolation && <ZoneIssuesPopover zoneLabel={label} issues={zoneViolations} />}
+        {!hideCount && (
+          <span
+            className={cn(
+              "ml-auto text-xs tabular-nums",
+              hasViolation
+                ? "text-destructive"
+                : isComplete
+                  ? "text-success"
+                  : "text-muted-foreground",
+            )}
+          >
+            {unknownCount > 0 && expected !== undefined ? (
+              m.decks_overview_zone_known({ quantity, expected })
+            ) : (
+              <>
+                {quantity}
+                {expected !== undefined && quantity !== expected && `/${expected}`}
+                {/* Sideboard's number is a cap, not a goal, so it never gets a "more" hint. */}
+                {expected !== undefined &&
+                  zone !== WellKnown.deckZone.SIDEBOARD &&
+                  quantity > 0 &&
+                  quantity < expected && (
+                    <span className="text-muted-foreground/70">
+                      {" · "}
+                      {m.decks_overview_zone_more({ count: expected - quantity })}
+                    </span>
+                  )}
+              </>
+            )}
+          </span>
+        )}
+      </DeckZoneHeader>
+
+      {collapsed ? null : isEmpty ? (
+        unknownSlots ? (
+          <div className="flex flex-wrap items-center gap-1.5">{unknownSlots}</div>
+        ) : (
+          emptyStrip
+        )
+      ) : groups ? (
+        <>
+          <GroupedThumbs
+            showAllCopies={showAllCopies}
+            groups={groups}
+            sortCards={sortCards}
+            groupBy={groupBy}
+            groupDir={groupDir}
+            getOwnershipEntry={getOwnershipEntry}
+            renderThumb={(card, copyIndex) => thumbFor(card, copyIndex, true)}
+          />
+          {unknownSlots && (
+            <div className="flex flex-wrap items-center gap-1.5">{unknownSlots}</div>
+          )}
+        </>
+      ) : (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {expandCopies(cards, showAllCopies).map(({ card, copyIndex }) =>
+            thumbFor(card, copyIndex, false),
+          )}
+          {unknownSlots}
+        </div>
+      )}
+      {!collapsed && !groups && addStrip}
+      {!collapsed && inferredSlots?.footer}
+    </div>
+  );
+}

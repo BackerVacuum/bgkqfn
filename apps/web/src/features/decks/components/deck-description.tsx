@@ -1,0 +1,134 @@
+// 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+import { resolveCard } from "@openrift/shared/card-search";
+import type { LinkHost } from "@openrift/shared/link-hosts";
+import { resolveLinkHost } from "@openrift/shared/link-hosts";
+import type { DeckLink } from "@openrift/shared/types/api/deck";
+import { ExternalLinkIcon, PlayIcon } from "lucide-react";
+import { Suspense } from "react";
+
+import { MarkdownText } from "@/components/markdown-text";
+import { buttonVariants } from "@/components/ui/button";
+import { ExternalAnchor } from "@/components/ui/external-anchor";
+import { Pressable } from "@/components/ui/pressable";
+import { useFullCatalog } from "@/features/cards/hooks/use-cards";
+import { cardLookupIndex } from "@/features/cards/lib/card-lookup-rows";
+import type { CardOpenTarget, HoverHandler } from "@/features/cards/lib/card-row-interactions";
+import type { DeckBuilderCard } from "@/features/decks/lib/deck-builder-card";
+import { catalogCardToDeckBuilderCard } from "@/features/decks/lib/deck-builder-card";
+import { useHydrated } from "@/hooks/use-hydrated";
+import { cn } from "@/lib/utils";
+
+interface DeckDescriptionProps {
+  text: string;
+  className?: string;
+  onHoverCard?: HoverHandler;
+  onCardClick?: (card: CardOpenTarget) => void;
+}
+
+/** The same span `expandCardLinks` rewrites, so nothing loads the catalogue for a description without one. */
+const CARD_REFERENCE = /\[\[[^[\]\n]{1,80}\]\]/u;
+
+const CARD_LINK_CLASS =
+  "text-foreground decoration-muted-foreground/60 hover:decoration-foreground inline font-medium underline decoration-dotted underline-offset-2";
+
+/** The catalog is client-only, so before hydration every reference renders as the plain-text fallback (no layout shift, same inline span). */
+export function DeckDescription({
+  text,
+  className,
+  onHoverCard,
+  onCardClick,
+}: DeckDescriptionProps) {
+  const hydrated = useHydrated();
+  const plain = (
+    <MarkdownText
+      text={text}
+      headings
+      className={className}
+      renderCardLink={(_name, children) => <span className={CARD_LINK_CLASS}>{children}</span>}
+    />
+  );
+  if (!hydrated || !CARD_REFERENCE.test(text)) {
+    return plain;
+  }
+  return (
+    <Suspense fallback={plain}>
+      <ResolvedDeckDescription
+        text={text}
+        className={className}
+        onHoverCard={onHoverCard}
+        onCardClick={onCardClick}
+      />
+    </Suspense>
+  );
+}
+
+/** A reference can name any card, including one a subset-serving page (the share and archive deck pages) never carries, so this reads the whole catalogue. */
+function ResolvedDeckDescription({
+  text,
+  className,
+  onHoverCard,
+  onCardClick,
+}: DeckDescriptionProps) {
+  const { allPrintings } = useFullCatalog();
+  const index = cardLookupIndex(allPrintings);
+  const cardByName = (name: string): DeckBuilderCard | undefined => {
+    const resolution = resolveCard(index, name);
+    return resolution.status === "matched"
+      ? catalogCardToDeckBuilderCard(resolution.card.id, resolution.card.printing.card)
+      : undefined;
+  };
+
+  return (
+    <MarkdownText
+      text={text}
+      headings
+      className={className}
+      renderCardLink={(name, children) => {
+        const card = cardByName(name);
+        if (!card) {
+          return <span className={CARD_LINK_CLASS}>{children}</span>;
+        }
+        return (
+          <Pressable
+            className={cn(CARD_LINK_CLASS, "focus-visible:ring-offset-1")}
+            onClick={onCardClick ? () => onCardClick(card) : undefined}
+            onMouseEnter={onHoverCard ? () => onHoverCard(card.cardId, null) : undefined}
+            onMouseLeave={onHoverCard ? () => onHoverCard(null) : undefined}
+            onFocus={onHoverCard ? () => onHoverCard(card.cardId, null) : undefined}
+            onBlur={onHoverCard ? () => onHoverCard(null) : undefined}
+          >
+            {children}
+          </Pressable>
+        );
+      }}
+    />
+  );
+}
+
+/** Hosts are allowlisted; a link with an unrecognized host is dropped. */
+export function DeckLinkChips({ links }: { links: readonly DeckLink[] }) {
+  const resolved = links
+    .map((link) => ({ link, host: resolveLinkHost(link.url) }))
+    .filter((entry): entry is { link: DeckLink; host: LinkHost } => entry.host !== null);
+  if (resolved.length === 0) {
+    return null;
+  }
+  return (
+    <div className="flex flex-wrap gap-2">
+      {resolved.map(({ link, host }) => (
+        <ExternalAnchor
+          href={link.url}
+          key={link.url}
+          className={buttonVariants({ variant: "outline", size: "sm", className: "w-fit" })}
+        >
+          {host.kind === "video" ? (
+            <PlayIcon className="size-4" />
+          ) : (
+            <ExternalLinkIcon className="size-4" />
+          )}
+          {link.title ?? host.label}
+        </ExternalAnchor>
+      ))}
+    </div>
+  );
+}

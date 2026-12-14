@@ -1,0 +1,300 @@
+// free signals: https://194-242-56-10.sslip.io/m/gh
+import { errorMessage } from "@openrift/shared/strings";
+
+import { recordCapped } from "../../../../lib/json-coerce.js";
+import type {
+  UvsgamesCatalogProjection,
+  UvsgamesProbedProjection,
+} from "../../lib/uvsgames-catalog.js";
+import { projectCatalogRow, projectProbedRow } from "../../lib/uvsgames-catalog.js";
+import type { UvsgamesIdProbeInput } from "../../repositories/uvsgames-events.js";
+import { autoAcceptCatalogEvents } from "./accept.js";
+import type { MetaSyncDeps } from "./deps.js";
+import { clock } from "./deps.js";
+import type { MetaSyncResultBase } from "./result.js";
+import { emptyMetaSyncResult } from "./result.js";
+import type { RunHeartbeat } from "./run-heartbeat.js";
+import { createRunHeartbeat } from "./run-heartbeat.js";
+import { sourceStopOf } from "./source-http.js";
+import { isSyncNoop } from "./sync-noop.js";
+import { UvsHttpError } from "./uvsgames-client.js";
+
+/**
+ * The only path to an event the listing refuses to serve: an
+ * `UNLISTED`/`CANCELED` event, reachable by id alone. One request per id, so a
+ * per-run budget bounds the slice.
+ */
+
+const RIFTBOUND_GAME_TYPE = "RIFTBOUND";
+const RIFTBOUND_GAME_ID = 3;
+export const MAX_PROBES_PER_SWEEP = 5000;
+const CANDIDATE_PAGE = 500;
+const FLUSH_PROBES = 50;
+const HEARTBEAT_PROBES = 100;
+const MAX_CONSECUTIVE_FAILURES = 20;
+
+export interface MetaIdSweepResult extends MetaSyncResultBase {
+  probed: number;
+  found: number;
+  remaining: number;
+  otherGame: number;
+  absent: number;
+  unreadable: number;
+  failed: number;
+  range: string | null;
+}
+
+/** Field order matters here: the run summary shows the first few keys. */
+function emptyResult(): MetaIdSweepResult {
+  return {
+    probed: 0,
+    found: 0,
+    remaining: 0,
+    otherGame: 0,
+    absent: 0,
+    unreadable: 0,
+    failed: 0,
+    range: null,
+    ...emptyMetaSyncResult(),
+  };
+}
+
+export function isIdSweepNoop(result: MetaIdSweepResult): boolean {
+  return isSyncNoop(result, [result.probed, result.failed]);
+}
+
+/** `fromId`/`toId` default to the mirror's own id span. */
+export interface IdSweepOptions {
+  fromId?: number;
+  toId?: number;
+  maxProbes?: number;
+}
+
+interface SweepContext {
+  result: MetaIdSweepResult;
+  seenAt: Date;
+  maxProbes: number;
+  heartbeat: RunHeartbeat;
+  pendingRows: UvsgamesCatalogProjection[];
+  pendingProbes: UvsgamesIdProbeInput[];
+  touched: string[];
+  probesAtLastBeat: number;
+  consecutiveFailures: number;
+  stopped: boolean;
+}
+
+/** A failure isn't a probe: it stays undecided so the next run retries it. */
+export type ProbeOutcome<P = UvsgamesCatalogProjection> =
+  | { kind: "event"; projection: P }
+  | { kind: "probe"; probe: UvsgamesIdProbeInput }
+  | { kind: "failed"; error: string };
+
+export function gameTypeOf(body: unknown): { type: string | null; isRiftbound: boolean } {
+  const row = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
+  const type = typeof row.game_type === "string" && row.game_type !== "" ? row.game_type : null;
+  return {
+    type,
+    isRiftbound: type === null ? row.game === RIFTBOUND_GAME_ID : type === RIFTBOUND_GAME_TYPE,
+  };
+}
+
+function probeId(deps: MetaSyncDeps, id: number): Promise<ProbeOutcome> {
+  return probeWith(deps, id, projectCatalogRow);
+}
+
+export function probeMirroredId(
+  deps: MetaSyncDeps,
+  id: number,
+): Promise<ProbeOutcome<UvsgamesProbedProjection>> {
+  return probeWith(deps, id, projectProbedRow);
+}
+
+async function probeWith<P>(
+  deps: MetaSyncDeps,
+  id: number,
+  project: (body: unknown) => P | null,
+): Promise<ProbeOutcome<P>> {
+  let body: unknown;
+  try {
+    body = await deps.client.get<unknown>(`/api/v2/events/${id}/`);
+  } catch (error) {
+    if (sourceStopOf(error) !== null) {
+      throw error;
+    }
+    if (error instanceof UvsHttpError && error.status === 404) {
+      return { kind: "probe", probe: { externalId: id, outcome: "absent", gameType: null } };
+    }
+    return { kind: "failed", error: `Event ${id}: ${errorMessage(error)}` };
+  }
+
+  const game = gameTypeOf(body);
+  if (!game.isRiftbound) {
+    return { kind: "probe", probe: { externalId: id, outcome: "other_game", gameType: game.type } };
+  }
+  const projection = project(body);
+  if (projection === null) {
+    return { kind: "probe", probe: { externalId: id, outcome: "unreadable", gameType: game.type } };
+  }
+  return { kind: "event", projection };
+}
+
+/** Flushes the pending batch, so a run that dies keeps what it decided. */
+async function flush(deps: MetaSyncDeps, ctx: SweepContext): Promise<void> {
+  if (ctx.pendingRows.length > 0) {
+    const written = await deps.repos.uvsgamesEvents.upsertBatch(ctx.pendingRows, ctx.seenAt);
+    ctx.result.inserted += written.inserted.length;
+    ctx.result.changed += written.changed.length;
+    ctx.result.unchanged += written.unchanged.length;
+    ctx.touched.push(...written.inserted, ...written.changed);
+    ctx.pendingRows = [];
+  }
+  if (ctx.pendingProbes.length > 0) {
+    await deps.repos.uvsgamesEvents.recordProbes(ctx.pendingProbes);
+    ctx.pendingProbes = [];
+  }
+}
+
+async function heartbeat(ctx: SweepContext): Promise<void> {
+  if (await ctx.heartbeat.beat(ctx.result)) {
+    ctx.stopped = true;
+    ctx.result.cancelRequested = true;
+    ctx.result.complete = false;
+    recordCapped(ctx.result.errors, ["Cancelled from the admin panel"]);
+  }
+}
+
+function apply(ctx: SweepContext, outcome: ProbeOutcome): void {
+  ctx.result.probed++;
+  ctx.result.rows++;
+  switch (outcome.kind) {
+    case "event": {
+      ctx.result.found++;
+      ctx.pendingRows.push(outcome.projection);
+      break;
+    }
+    case "probe": {
+      const counter = outcome.probe.outcome;
+      if (counter === "other_game") {
+        ctx.result.otherGame++;
+      } else if (counter === "absent") {
+        ctx.result.absent++;
+      } else {
+        ctx.result.unreadable++;
+      }
+      ctx.pendingProbes.push(outcome.probe);
+      break;
+    }
+    case "failed": {
+      recordCapped(ctx.result.errors, [outcome.error]);
+      ctx.result.failed++;
+      ctx.result.complete = false;
+      ctx.consecutiveFailures++;
+      if (ctx.consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+        ctx.stopped = true;
+        recordCapped(ctx.result.errors, [
+          `Stopped after ${ctx.consecutiveFailures} probes failed in a row`,
+        ]);
+      }
+      return;
+    }
+  }
+  ctx.consecutiveFailures = 0;
+}
+
+/**
+ * Walks the range page by page from a forward-only cursor. An errored id is
+ * left undecided, so without the cursor the same id would repeat forever.
+ */
+async function sweepRange(
+  deps: MetaSyncDeps,
+  ctx: SweepContext,
+  fromId: number,
+  toId: number,
+): Promise<void> {
+  let cursor = fromId;
+  while (!ctx.stopped && ctx.result.probed < ctx.maxProbes && cursor <= toId) {
+    const budget = Math.min(CANDIDATE_PAGE, ctx.maxProbes - ctx.result.probed);
+    const candidates = await deps.repos.uvsgamesEvents.sweepCandidates(cursor, toId, budget);
+    const last = candidates.at(-1);
+    if (last === undefined) {
+      return;
+    }
+    cursor = last + 1;
+
+    for (const id of candidates) {
+      if (ctx.stopped || ctx.result.probed >= ctx.maxProbes) {
+        break;
+      }
+      try {
+        apply(ctx, await probeId(deps, id));
+      } catch (error) {
+        if (sourceStopOf(error) === null) {
+          throw error;
+        }
+        ctx.stopped = true;
+        ctx.result.complete = false;
+        recordCapped(ctx.result.errors, [`Stopped at event ${id}: ${errorMessage(error)}`]);
+        break;
+      }
+      if (ctx.pendingRows.length + ctx.pendingProbes.length >= FLUSH_PROBES) {
+        await flush(deps, ctx);
+      }
+      if (ctx.result.probed - ctx.probesAtLastBeat >= HEARTBEAT_PROBES) {
+        ctx.probesAtLastBeat = ctx.result.probed;
+        await heartbeat(ctx);
+      }
+    }
+    await flush(deps, ctx);
+  }
+
+  if (ctx.result.probed >= ctx.maxProbes) {
+    ctx.result.complete = false;
+    recordCapped(ctx.result.errors, [`Stopped at the ${ctx.maxProbes}-probe budget`]);
+  }
+}
+
+/**
+ * One slice of the id sweep. Re-run it to continue: `uvsgames_id_probes` is
+ * the resume state, so there is no checkpoint to pass.
+ */
+export async function sweepEventIds(
+  deps: MetaSyncDeps,
+  runId?: string,
+  options: IdSweepOptions = {},
+): Promise<MetaIdSweepResult> {
+  const ctx: SweepContext = {
+    result: emptyResult(),
+    seenAt: clock(deps),
+    maxProbes: options.maxProbes ?? MAX_PROBES_PER_SWEEP,
+    heartbeat: createRunHeartbeat(deps, runId),
+    pendingRows: [],
+    pendingProbes: [],
+    touched: [],
+    probesAtLastBeat: 0,
+    consecutiveFailures: 0,
+    stopped: false,
+  };
+
+  const stored = await deps.repos.uvsgamesEvents.sweepBounds();
+  const fromId = options.fromId ?? stored?.fromId;
+  const toId = options.toId ?? stored?.toId;
+  if (fromId === undefined || toId === undefined || fromId > toId) {
+    recordCapped(ctx.result.errors, ["No id range to sweep"]);
+    ctx.result.complete = false;
+    return ctx.result;
+  }
+  ctx.result.range = `${fromId}..${toId}`;
+
+  const requestsBefore = deps.client.requests;
+  await sweepRange(deps, ctx, fromId, toId);
+  await flush(deps, ctx);
+
+  const auto = await autoAcceptCatalogEvents(deps, [...new Set(ctx.touched)]);
+  ctx.result.autoAccepted = auto.accepted;
+  for (const message of auto.errors) {
+    recordCapped(ctx.result.errors, [message]);
+  }
+  ctx.result.remaining = await deps.repos.uvsgamesEvents.sweepRemaining(fromId, toId);
+  ctx.result.requests = deps.client.requests - requestsBefore;
+  return ctx.result;
+}

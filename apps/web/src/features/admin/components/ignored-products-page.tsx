@@ -1,0 +1,180 @@
+import { pluralize } from "@openrift/shared/strings";
+import type { IgnoredProductResponse } from "@openrift/shared/types/api/admin";
+import { Undo2Icon } from "lucide-react";
+
+import { LanguageChip } from "@/components/language-chip";
+import { PageDescription } from "@/components/layout/page-top-bar";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { InstantCell, MarketplaceCell } from "@/features/admin/components/admin-crud-shared";
+import { AdminPageTopBar } from "@/features/admin/components/admin-page-top-bar";
+import { AdminTable } from "@/features/admin/components/admin-table";
+import type { AdminCellSlotProps, AdminColumnDef } from "@/features/admin/components/admin-table";
+import { ProductLink } from "@/features/admin/components/price-mappings-utils";
+import {
+  useIgnoredProducts,
+  useUnignoreProduct,
+} from "@/features/admin/hooks/use-ignored-products";
+import { SOURCE_CONFIGS } from "@/features/admin/lib/marketplace-sources";
+
+function LevelCell({ row }: AdminCellSlotProps<IgnoredProductResponse>) {
+  if (!row) {
+    return null;
+  }
+  return (
+    <Badge variant={row.level === "product" ? "default" : "outline"}>
+      {row.level === "product" ? "Product" : "Variant"}
+    </Badge>
+  );
+}
+
+function ProductNameCell({ row }: AdminCellSlotProps<IgnoredProductResponse>) {
+  if (!row) {
+    return null;
+  }
+  return (
+    <span className="max-w-xs truncate" title={row.productName}>
+      {row.productName}
+    </span>
+  );
+}
+
+function ExternalIdCell({ row }: AdminCellSlotProps<IgnoredProductResponse>) {
+  if (!row) {
+    return null;
+  }
+  return (
+    <span className="font-mono">
+      <ProductLink config={SOURCE_CONFIGS[row.marketplace]} externalId={row.externalId}>
+        #{row.externalId}
+      </ProductLink>
+    </span>
+  );
+}
+
+function FinishCell({ row }: AdminCellSlotProps<IgnoredProductResponse>) {
+  if (!row) {
+    return null;
+  }
+  return row.level === "variant" ? (
+    <Badge variant="outline">{row.finish}</Badge>
+  ) : (
+    <span className="text-muted-foreground">—</span>
+  );
+}
+
+function LanguageCell({ row }: AdminCellSlotProps<IgnoredProductResponse>) {
+  if (!row) {
+    return null;
+  }
+  return row.level === "variant" && row.language ? (
+    <LanguageChip code={row.language} />
+  ) : (
+    <span className="text-muted-foreground">—</span>
+  );
+}
+
+function UnignoreAction({ row }: AdminCellSlotProps<IgnoredProductResponse>) {
+  const unignoreMutation = useUnignoreProduct();
+  if (!row) {
+    return null;
+  }
+  return (
+    <Button
+      variant="ghost"
+      onClick={() =>
+        unignoreMutation.mutate(
+          row.level === "product"
+            ? {
+                level: "product",
+                marketplace: row.marketplace,
+                externalId: row.externalId,
+              }
+            : {
+                level: "variant",
+                marketplace: row.marketplace,
+                externalId: row.externalId,
+                finish: row.finish,
+                language: row.language,
+              },
+        )
+      }
+      pending={unignoreMutation.isPending}
+    >
+      <Undo2Icon className="size-3.5" />
+      Unignore
+    </Button>
+  );
+}
+
+const columns: AdminColumnDef<IgnoredProductResponse>[] = [
+  {
+    header: "Level",
+    width: "w-24",
+    sortValue: (p) => p.level,
+    cell: <LevelCell />,
+  },
+  {
+    header: "Marketplace",
+    width: "w-28",
+    sortValue: (p) => p.marketplace,
+    cell: <MarketplaceCell<IgnoredProductResponse> />,
+  },
+  {
+    header: "Product Name",
+    sortValue: (p) => p.productName,
+    cell: <ProductNameCell />,
+  },
+  {
+    header: "External ID",
+    width: "w-24",
+    cell: <ExternalIdCell />,
+  },
+  {
+    header: "Finish",
+    width: "w-24",
+    sortValue: (p) => (p.level === "variant" ? p.finish : ""),
+    cell: <FinishCell />,
+  },
+  {
+    header: "Language",
+    width: "w-20",
+    sortValue: (p) => (p.level === "variant" ? p.language : ""),
+    cell: <LanguageCell />,
+  },
+  {
+    header: "Ignored At",
+    width: "w-36",
+    sortValue: (p) => p.createdAt,
+    cell: <InstantCell<IgnoredProductResponse> at={(row) => row.createdAt} />,
+  },
+];
+
+export function IgnoredProductsPage() {
+  const { data } = useIgnoredProducts();
+  const { products } = data;
+
+  return (
+    <AdminTable
+      columns={columns}
+      data={products}
+      getRowKey={(p) =>
+        p.level === "product"
+          ? `product:${p.marketplace}:${p.externalId}`
+          : `variant:${p.marketplace}:${p.externalId}:${p.finish}:${p.language}`
+      }
+      emptyText="No ignored products."
+      defaultSort={{ column: "Ignored At", direction: "desc" }}
+      topBar={(actions) => <AdminPageTopBar title="Ignored Products" actions={actions} />}
+      toolbar={
+        products.length > 0 ? (
+          <PageDescription>
+            {products.length} ignored {pluralize(products.length, "entry", "entries")} across all
+            marketplaces
+          </PageDescription>
+        ) : undefined
+      }
+      actions={<UnignoreAction />}
+    />
+  );
+}

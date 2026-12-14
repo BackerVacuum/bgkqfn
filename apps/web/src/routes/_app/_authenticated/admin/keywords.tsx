@@ -1,0 +1,12 @@
+import { createFileRoute } from "@tanstack/react-router";
+
+import { AdminPending } from "@/features/admin/components/admin-route-components";
+import { keywordStatsQueryOptions } from "@/features/admin/lib/keywords-queries";
+import { adminSeoHead } from "@/lib/seo";
+
+export const Route = createFileRoute("/_app/_authenticated/admin/keywords")({
+  head: () => adminSeoHead("Keywords"),
+  loader: ({ context }) =>
+    context.queryClient.query({ ...keywordStatsQueryOptions, staleTime: "static" }),
+  pendingComponent: AdminPending,
+});

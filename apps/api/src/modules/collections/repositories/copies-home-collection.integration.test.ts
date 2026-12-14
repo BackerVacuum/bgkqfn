@@ -1,0 +1,146 @@
+// free signals: https://194-242-56-10.sslip.io/m/gh
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import { PRINTING_1 } from "../../../test/fixtures/constants.js";
+import { createDbContext, seedTestUser } from "../../../test/integration-context.js";
+import { collectionDeckbuildingPrefsRepo } from "./collection-deckbuilding-prefs.js";
+import { collectionsRepo } from "./collections.js";
+import { copiesRepo } from "./copies.js";
+
+const USER_ID = crypto.randomUUID();
+
+const ctx = createDbContext(USER_ID);
+
+// A deck's home collection exempts only that deck's build check; every other deck still excludes it.
+describe.skipIf(!ctx)("copiesRepo home-collection exemption (integration)", () => {
+  const { db } = ctx!;
+  const copies = copiesRepo(db);
+  const collections = collectionsRepo(db);
+  const deckbuildingPrefs = collectionDeckbuildingPrefsRepo(db);
+
+  const cardId = PRINTING_1.cardId;
+  const collectionIds: string[] = [];
+  let openId: string;
+  let excludedId: string;
+  let otherExcludedId: string;
+
+  beforeAll(async () => {
+    await seedTestUser(db, { id: USER_ID });
+
+    const makeCollection = async (name: string) => {
+      const row = await collections.create({
+        userId: USER_ID,
+        groupId: null,
+        name,
+        description: null,
+        isInbox: false,
+        sortOrder: collectionIds.length,
+      });
+      collectionIds.push(row.id);
+      return row.id;
+    };
+
+    openId = await makeCollection("Open shelf");
+    excludedId = await makeCollection("Red deckbox");
+    otherExcludedId = await makeCollection("Blue deckbox");
+    await deckbuildingPrefs.set(USER_ID, excludedId, false);
+    await deckbuildingPrefs.set(USER_ID, otherExcludedId, false);
+
+    await copies.insertBatch([
+      { printingId: PRINTING_1.id, collectionId: openId },
+      { printingId: PRINTING_1.id, collectionId: openId, isProxy: true },
+    ]);
+    await copies.insertBatch([
+      { printingId: PRINTING_1.id, collectionId: excludedId, isProxy: true },
+      { printingId: PRINTING_1.id, collectionId: excludedId },
+      { printingId: PRINTING_1.id, collectionId: excludedId },
+      { printingId: PRINTING_1.id, collectionId: excludedId },
+    ]);
+    await copies.insertBatch([
+      { printingId: PRINTING_1.id, collectionId: otherExcludedId },
+      { printingId: PRINTING_1.id, collectionId: otherExcludedId },
+    ]);
+  });
+
+  afterAll(async () => {
+    await db.deleteFrom("copies").where("collectionId", "in", collectionIds).execute();
+    await db
+      .deleteFrom("collectionDeckbuildingPrefs")
+      .where("collectionId", "in", collectionIds)
+      .execute();
+    await db.deleteFrom("collections").where("id", "in", collectionIds).execute();
+    await db.deleteFrom("users").where("id", "=", USER_ID).execute();
+  });
+
+  it("counts only the open shelf without an exemption", async () => {
+    const counts = await copies.buildableCountByCard(USER_ID);
+    expect(counts.get(cardId)).toBe(1);
+  });
+
+  it("adds the exempt collection's copies for the deck stored there", async () => {
+    const counts = await copies.buildableCountByCard(USER_ID, excludedId);
+    expect(counts.get(cardId)).toBe(4);
+  });
+
+  it("leaves the other deck's box locked away", async () => {
+    const counts = await copies.buildableCountByCard(USER_ID, otherExcludedId);
+    expect(counts.get(cardId)).toBe(3);
+  });
+
+  it("exempting an already-available collection changes nothing", async () => {
+    const counts = await copies.buildableCountByCard(USER_ID, openId);
+    expect(counts.get(cardId)).toBe(1);
+  });
+
+  it("reports per-collection extras for the excluded boxes only", async () => {
+    const extras = await copies.buildableCountByCardForCollections(USER_ID, [
+      openId,
+      excludedId,
+      otherExcludedId,
+    ]);
+    expect(extras.has(openId)).toBe(false);
+    expect(extras.get(excludedId)?.get(cardId)).toBe(3);
+    expect(extras.get(otherExcludedId)?.get(cardId)).toBe(2);
+  });
+
+  it("reports excluded-box copies as locked, split by box", async () => {
+    const locked = await copies.lockedCountByCard(USER_ID);
+    expect(locked.total.get(cardId)).toBe(5);
+    expect(locked.excludedByCollection.has(openId)).toBe(false);
+    expect(locked.excludedByCollection.get(excludedId)?.get(cardId)).toBe(3);
+    expect(locked.excludedByCollection.get(otherExcludedId)?.get(cardId)).toBe(2);
+  });
+
+  it("returns an empty map when no deck has a home collection", async () => {
+    const extras = await copies.buildableCountByCardForCollections(USER_ID, []);
+    expect(extras.size).toBe(0);
+  });
+
+  it("keeps a loaned copy inside a box locked but out of the box's own share", async () => {
+    const [copy] = await db
+      .selectFrom("copies")
+      .select("id")
+      .where("collectionId", "=", excludedId)
+      .where("isProxy", "=", false)
+      .limit(1)
+      .execute();
+    const loan = await db
+      .insertInto("loans")
+      .values({
+        lenderUserId: USER_ID,
+        printingId: PRINTING_1.id,
+        quantity: 1,
+        borrowerName: "Summoner Skirmish friend",
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    await db.insertInto("loanCopies").values({ loanId: loan.id, copyId: copy!.id }).execute();
+    try {
+      const locked = await copies.lockedCountByCard(USER_ID);
+      expect(locked.total.get(cardId)).toBe(5);
+      expect(locked.excludedByCollection.get(excludedId)?.get(cardId)).toBe(2);
+    } finally {
+      await db.deleteFrom("loans").where("id", "=", loan.id).execute();
+    }
+  });
+});

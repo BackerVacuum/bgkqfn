@@ -1,0 +1,211 @@
+// free signals: https://194-242-56-10.sslip.io/m/gh
+import type { DeckFolderResponse } from "@openrift/shared/types/api/deck";
+import type { Domain } from "@openrift/shared/types/enums";
+import { LayoutGridIcon, ListIcon } from "lucide-react";
+import type { ReactNode } from "react";
+
+import { SearchInput } from "@/components/search-input";
+import { IconToggleGroup } from "@/components/ui/icon-toggle-group";
+import { MobileOptionsDrawer } from "@/features/cards/components/options-bar";
+import type { SortGroupOption } from "@/features/cards/components/sort-group-controls";
+import { SortGroupControls } from "@/features/cards/components/sort-group-controls";
+import { useDeckListFilters } from "@/features/decks/hooks/use-deck-list-filters";
+import type {
+  DeckListFilterAvailability,
+  DeckListFilterCounts,
+  DeckListGroupBy,
+  DeckListSortField,
+} from "@/features/decks/lib/deck-list-utils";
+import {
+  useDeckListPrefsStore,
+  useDeckListViewPrefs,
+} from "@/features/decks/stores/deck-list-prefs-store";
+import { useSearchUrlSync } from "@/hooks/use-search-url-sync";
+import { m } from "@/paraglide/messages.js";
+
+import { DeckActiveFilters } from "./deck-active-filters";
+import { DeckFilterControls, hasUsableDeckFilters } from "./deck-filter-controls";
+
+function sortOptions(): SortGroupOption<DeckListSortField>[] {
+  return [
+    { value: "updated", label: m.decks_list_sort_updated() },
+    { value: "created", label: m.decks_list_sort_created() },
+    { value: "name", label: m.common_name() },
+    { value: "value", label: m.decks_list_sort_value() },
+  ];
+}
+
+function groupOptions(): SortGroupOption<DeckListGroupBy>[] {
+  return [
+    { value: "none", label: m.decks_list_group_none() },
+    { value: "format", label: m.decks_list_format_label() },
+    { value: "domains", label: m.decks_list_group_domains() },
+    { value: "legend", label: m.decks_list_group_legend() },
+    { value: "validity", label: m.decks_list_group_validity() },
+    { value: "folder", label: m.decks_list_group_folder() },
+  ];
+}
+
+function DensityToggle({ className }: { className?: string }) {
+  const density = useDeckListPrefsStore((state) => state.density);
+  const setDensity = useDeckListPrefsStore((state) => state.setDensity);
+  return (
+    <IconToggleGroup
+      className={className}
+      variant="outline"
+      aria-label={m.decks_list_density_aria()}
+      value={density}
+      onValueChange={setDensity}
+      options={[
+        {
+          value: "grid",
+          icon: LayoutGridIcon,
+          label: m.decks_list_grid_view(),
+        },
+        {
+          value: "list",
+          icon: ListIcon,
+          label: m.decks_list_list_view(),
+        },
+      ]}
+    />
+  );
+}
+
+function DrawerSection({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex flex-col gap-2">
+      <span className="text-muted-foreground text-xs font-medium">{label}</span>
+      {children}
+    </div>
+  );
+}
+
+export function DeckListToolbar({
+  availableDomains,
+  availability,
+  counts,
+  folders,
+  totalCount,
+  filteredCount,
+}: {
+  availableDomains: Domain[];
+  availability: DeckListFilterAvailability;
+  counts: DeckListFilterCounts;
+  folders: DeckFolderResponse[];
+  totalCount: number;
+  filteredCount: number;
+}) {
+  const { search, setSearch, hasActiveFilters } = useDeckListFilters();
+  const {
+    sortField,
+    setSortField,
+    sortDir,
+    setSortDir,
+    groupBy,
+    setGroupBy,
+    groupDir,
+    setGroupDir,
+  } = useDeckListViewPrefs();
+
+  const [localSearch, setLocalSearch] = useSearchUrlSync({
+    urlValue: search,
+    onCommit: setSearch,
+  });
+
+  const visibleGroupOptions = groupOptions().filter((option) => {
+    if (option.value === "folder" && folders.length === 0) {
+      return false;
+    }
+    return (
+      option.value === "none" ||
+      option.value === groupBy ||
+      availability.usefulGroupings.has(option.value)
+    );
+  });
+
+  const sortGroupControls = (
+    <SortGroupControls
+      sortOptions={sortOptions()}
+      sortBy={sortField}
+      sortDir={sortDir}
+      onSortByChange={setSortField}
+      onSortDirChange={setSortDir}
+      group={{
+        options: visibleGroupOptions,
+        value: groupBy,
+        dir: groupDir,
+        onValueChange: setGroupBy,
+        onDirChange: setGroupDir,
+      }}
+    />
+  );
+
+  const countLabel =
+    hasActiveFilters && filteredCount !== totalCount
+      ? `${filteredCount} / ${totalCount}`
+      : String(totalCount);
+  const unitLabel = m.decks_list_unit({ count: totalCount });
+  // Keeps the row alive even when the deck set has made every control
+  // pointless, so there is always a way back to the full list.
+  const showFilters =
+    hasUsableDeckFilters(availability, availableDomains, folders) || hasActiveFilters;
+
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <SearchInput
+          value={localSearch}
+          onValueChange={setLocalSearch}
+          placeholder={m.decks_list_search_placeholder()}
+          aria-label={m.decks_list_search_aria()}
+          trailing={`${countLabel} ${unitLabel}`}
+          className="min-w-[200px] flex-1"
+        />
+
+        {/* Below md the controls live in the drawer; the bar keeps only the search box and triggers. */}
+        <div className="hidden items-center gap-2 md:flex">
+          {sortGroupControls}
+          <DensityToggle className="ml-auto" />
+        </div>
+
+        <div className="ml-auto flex items-center gap-2 md:hidden">
+          <DensityToggle />
+          <MobileOptionsDrawer doneLabel={hasActiveFilters ? m.decks_list_show_decks() : undefined}>
+            <DrawerSection label={m.decks_list_sort_and_group()}>{sortGroupControls}</DrawerSection>
+            {showFilters && (
+              <DrawerSection label={m.decks_list_filter()}>
+                <DeckFilterControls
+                  availableDomains={availableDomains}
+                  availability={availability}
+                  counts={counts}
+                  folders={folders}
+                  triggerStyle="chip"
+                  stacked
+                />
+              </DrawerSection>
+            )}
+          </MobileOptionsDrawer>
+        </div>
+      </div>
+
+      {/* Below md the chips are the only readout; elsewhere the controls show their own selections. */}
+      {hasActiveFilters && (
+        <div className="md:hidden">
+          <DeckActiveFilters />
+        </div>
+      )}
+
+      {showFilters && (
+        <div className="hidden md:block">
+          <DeckFilterControls
+            availableDomains={availableDomains}
+            availability={availability}
+            counts={counts}
+            folders={folders}
+          />
+        </div>
+      )}
+    </div>
+  );
+}

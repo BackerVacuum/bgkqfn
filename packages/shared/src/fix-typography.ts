@@ -1,0 +1,67 @@
+// 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+import { escapeRegExp } from "./strings.js";
+
+interface FixTypographyOptions {
+  italicParens?: boolean;
+  keywordGlyphs?: boolean;
+  costKeywords?: readonly string[];
+}
+
+export function fixTypography(text: string, options?: FixTypographyOptions): string;
+export function fixTypography(text: string | null, options?: FixTypographyOptions): string | null;
+export function fixTypography(text: string | null, options?: FixTypographyOptions): string | null {
+  if (text === null) {
+    return null;
+  }
+  const { italicParens = true, keywordGlyphs = true, costKeywords = [] } = options ?? {};
+  let result = text
+    .replaceAll("'", "’")
+    .replaceAll("...", "…")
+    .replaceAll(/"(?<quoted>[^"]*)"/gu, "“$<quoted>”")
+    .replaceAll(/-(?<digit>\d)/gu, "−$<digit>")
+    .replaceAll(/\n (?! )/gu, "\n");
+  // Must reproduce untouched parts byte-for-byte for card-text.ts's downstream tokenizer.
+  if (keywordGlyphs) {
+    const costAlternation = costKeywords.map((name) => escapeRegExp(name)).join("|");
+    if (costAlternation) {
+      result = result.replaceAll(
+        new RegExp(
+          `\\[(?<keyword>${costAlternation})\\][ \\t]*(?<glyphs>:rb_\\w+:(?:[ \\t]*:rb_\\w+:)*)`,
+          "gu",
+        ),
+        (_, keyword: string, glyphs: string) => `[${keyword} ${glyphs}]`,
+      );
+    }
+    const negativeLookahead = costAlternation ? `(?!(?:${costAlternation})\\b)` : "";
+    result = result.replaceAll(
+      new RegExp(
+        `\\[${negativeLookahead}(?<keyword>[A-Z][a-z]+)\\s+(?<glyphs>:rb_\\w+:(?:\\s*:rb_\\w+:)*)\\]`,
+        "gu",
+      ),
+      (_, keyword: string, glyphs: string) => `[${keyword}] ${glyphs}`,
+    );
+  }
+  if (italicParens) {
+    result = result
+      .replaceAll(/_\((?<inner>[^)]*)\)_/gu, "($<inner>)")
+      .replaceAll(/\((?<inner>[^)]*)\)/gu, "_($<inner>)_");
+  }
+  return result;
+}
+
+/** Excludes runes (`SET-R##`), tokens (`SET-T##`) and unnumbered codes, which aren't numbered against the set total. */
+export function appendSetTotal(
+  publicCode: string,
+  printedTotal: number | null | undefined,
+): string {
+  if (!printedTotal || publicCode.includes("/") || !/\d/u.test(publicCode)) {
+    return publicCode;
+  }
+  if (/^[A-Z]+-[RT]\d/u.test(publicCode)) {
+    return publicCode;
+  }
+  // Vendetta-era codes end in a language suffix, which follows the total:
+  // "VEN-150-EN" → "VEN-150/166-EN".
+  const suffix = /-[A-Z]{2}$/u.exec(publicCode)?.[0] ?? "";
+  return `${publicCode.slice(0, publicCode.length - suffix.length)}/${printedTotal}${suffix}`;
+}

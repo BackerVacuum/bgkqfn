@@ -1,0 +1,88 @@
+// 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+import type { Kysely } from "kysely";
+
+import type { Database } from "../../../db/tables.js";
+
+export function deckCheckCatalogRepo(db: Kysely<Database>) {
+  return {
+    /**
+     * The canonical printing of each given card, purely to source a thumbnail
+     * for a resolved decklist line. Name resolution itself is not here: it runs
+     * against the shared in-memory lookup index
+     * (`lib/card-lookup-index.ts`), so a decklist name reaches the same
+     * card the pickers, the chat lookup and the Discord bot reach.
+     */
+    async canonicalPrintingByCard(cardIds: string[]): Promise<Map<string, string>> {
+      const thumbnailByCard = new Map<string, string>();
+      if (cardIds.length === 0) {
+        return thumbnailByCard;
+      }
+      const printingRows = await db
+        .selectFrom("printingSidesOrdered")
+        .select(["printingId", "cardId"])
+        .where("cardId", "in", cardIds)
+        .orderBy("canonicalRank", "asc")
+        .orderBy("printingId", "asc")
+        .execute();
+      for (const row of printingRows) {
+        if (!thumbnailByCard.has(row.cardId)) {
+          thumbnailByCard.set(row.cardId, row.printingId);
+        }
+      }
+      return thumbnailByCard;
+    },
+
+    async getCardDetails(cardIds: string[]): Promise<
+      Map<
+        string,
+        {
+          id: string;
+          name: string;
+          types: string[];
+          superTypes: string[];
+          domains: string[];
+          tags: string[];
+          keywords: string[];
+          maxCopiesOverride: number | null;
+          additionalLegendCount: number | null;
+        }
+      >
+    > {
+      if (cardIds.length === 0) {
+        return new Map();
+      }
+      const rows = await db
+        .selectFrom("cards as c")
+        .innerJoin("mvCardAggregates as mca", "mca.cardId", "c.id")
+        .select([
+          "c.id",
+          "c.name",
+          "mca.types",
+          "mca.superTypes",
+          "mca.domains",
+          "c.tags",
+          "c.keywords",
+          "c.maxCopiesOverride",
+          "c.additionalLegendCount",
+        ])
+        .where("c.id", "in", cardIds)
+        .execute();
+      return new Map(
+        rows.map((row) => [
+          row.id,
+          {
+            id: row.id,
+            name: row.name,
+            types: row.types,
+            superTypes: row.superTypes ?? [],
+            domains: row.domains ?? [],
+            tags: row.tags ?? [],
+            keywords: row.keywords ?? [],
+            maxCopiesOverride: row.maxCopiesOverride,
+            additionalLegendCount: row.additionalLegendCount,
+          },
+        ]),
+      );
+    },
+  };
+}

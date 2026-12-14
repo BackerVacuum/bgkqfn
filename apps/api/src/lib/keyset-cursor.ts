@@ -1,0 +1,46 @@
+import { badRequest } from "../errors.js";
+
+const CURSOR_SEPARATOR = "_";
+
+/**
+ * `keysetCursorPredicate` in `repositories/query-helpers.ts` is the matching
+ * reader; `keysetCursorSchema` in `@openrift/shared` validates the same grammar.
+ */
+export function buildKeysetCursor(createdAt: Date, id: string): string {
+  return `${createdAt.toISOString()}${CURSOR_SEPARATOR}${id}`;
+}
+
+export function parseKeysetCursor(cursor: string): { time: Date; id: string } {
+  const separatorIndex = cursor.indexOf(CURSOR_SEPARATOR);
+  const time = new Date(cursor.slice(0, separatorIndex));
+  const id = cursor.slice(separatorIndex + 1);
+  if (separatorIndex === -1 || id === "" || Number.isNaN(time.getTime())) {
+    // keysetCursorSchema already rejects invalid cursors before this runs;
+    // this is a backstop for any caller passing one through unvalidated.
+    throw badRequest("Invalid cursor");
+  }
+  return { time, id };
+}
+
+export interface KeysetPage<TItem> {
+  items: TItem[];
+  nextCursor: string | null;
+}
+
+/**
+ * Repositories fetch `limit + 1` rows so the extra proves another page
+ * exists; this drops it and builds the next cursor from the last kept row.
+ */
+export function keysetPage<TRow extends { createdAt: Date; id: string }, TItem>(
+  rows: TRow[],
+  limit: number,
+  toItem: (row: TRow) => TItem,
+): KeysetPage<TItem> {
+  const hasMore = rows.length > limit;
+  const page = rows.slice(0, limit);
+  const last = page.at(-1);
+  return {
+    items: page.map((row) => toItem(row)),
+    nextCursor: hasMore && last ? buildKeysetCursor(last.createdAt, last.id) : null,
+  };
+}

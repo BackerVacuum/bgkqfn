@@ -1,0 +1,93 @@
+// 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+import { isoDateTime, keysetCursorSchema } from "@openrift/shared/schemas";
+import { z } from "zod";
+
+import { authedRoute } from "../_base.js";
+
+const TAG = "Admin - Audit";
+
+// No admin-section matcher maps this prefix, so per-section grant holders
+// always 403 here (the gate fails closed) — the audit log is full-admin only.
+const BASE = "/api/admin/v1/audit-events";
+
+export const adminAuditEventSchema = z.object({
+  id: z.uuid(),
+  actorUserId: z.string(),
+  actorName: z.string().nullable(),
+  actorEmail: z.string().nullable(),
+  action: z.string(),
+  entityType: z.string(),
+  entityId: z.string().nullable(),
+  entityLabel: z.string().nullable(),
+  cardSlug: z.string().nullable(),
+  oldValues: z.record(z.string(), z.unknown()).nullable(),
+  newValues: z.record(z.string(), z.unknown()).nullable(),
+  createdAt: isoDateTime,
+});
+
+const auditActorSchema = z.object({
+  userId: z.string(),
+  name: z.string().nullable(),
+  email: z.string().nullable(),
+});
+
+export const adminAuditEventsQuerySchema = z.object({
+  // A malformed cursor must fail validation here, or it reaches `new Date(...)`
+  // downstream and produces a 500, not a 400.
+  cursor: keysetCursorSchema.optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+  actorUserId: z.string().optional(),
+  action: z.string().optional(),
+  search: z.string().optional(),
+});
+
+/** Cursor-paginated, newest first; `search` matches entity label/id/card slug. */
+export const adminAuditEventsContract = {
+  list: authedRoute
+    .route({ method: "GET", path: BASE, tags: [TAG] })
+    .input(adminAuditEventsQuerySchema)
+    .output(
+      z.object({
+        items: z.array(adminAuditEventSchema),
+        nextCursor: z.string().nullable(),
+      }),
+    ),
+  actors: authedRoute
+    .route({ method: "GET", path: `${BASE}/actors`, tags: [TAG] })
+    .output(z.object({ actors: z.array(auditActorSchema) })),
+  actions: authedRoute
+    .route({ method: "GET", path: `${BASE}/actions`, tags: [TAG] })
+    .output(z.object({ actions: z.array(z.string()) })),
+};
+
+export type AdminAuditEventsContract = typeof adminAuditEventsContract;
+
+/**
+ * The zod schema validates payloads as `Record<string, unknown>`, but they
+ * are plain JSON by construction, so consumers get a serializable type here.
+ */
+export type AuditPayloadValue =
+  | string
+  | number
+  | boolean
+  | null
+  | AuditPayloadValue[]
+  | { [key: string]: AuditPayloadValue };
+
+export interface AdminAuditEventResponse extends Omit<
+  z.infer<typeof adminAuditEventSchema>,
+  "oldValues" | "newValues"
+> {
+  oldValues: Record<string, AuditPayloadValue> | null;
+  newValues: Record<string, AuditPayloadValue> | null;
+}
+export interface AdminAuditEventsListResponse {
+  items: AdminAuditEventResponse[];
+  nextCursor: string | null;
+}
+export interface AdminAuditActorsResponse {
+  actors: z.infer<typeof auditActorSchema>[];
+}
+export interface AdminAuditActionsResponse {
+  actions: string[];
+}

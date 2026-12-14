@@ -1,0 +1,347 @@
+// free signals: https://194-242-56-10.sslip.io/m/gh
+import { PREFERENCE_DEFAULTS } from "@openrift/shared/types/api/preferences";
+import { describe, expect, it } from "vitest";
+
+import {
+  sanitizeCardsShowCounts,
+  sanitizeDeckHighlightOwned,
+  sanitizeDisplayMode,
+  sanitizeMetaDeckView,
+  sanitizeFiltersExpanded,
+  sanitizeOverrides,
+  sanitizePaneDocked,
+  sanitizeServerResponse,
+  sanitizeThemePreference,
+  sanitizeTierTileStep,
+} from "./sanitize-preferences";
+
+describe("sanitize-preferences — marketplaceOrder from the server", () => {
+  it("keeps the known marketplaces in order", () => {
+    const result = sanitizeServerResponse({
+      marketplaceOrder: ["tcgplayer", "ebay", "cardmarket"],
+    });
+
+    expect(result.marketplaceOrder).toEqual(["tcgplayer", "cardmarket"]);
+  });
+
+  it("falls back to the default order when every entry is unknown", () => {
+    const result = sanitizeServerResponse({ marketplaceOrder: ["ebay"] });
+
+    expect(result.marketplaceOrder).toEqual(PREFERENCE_DEFAULTS.marketplaceOrder);
+  });
+
+  it("reads a non-array order as no override", () => {
+    const result = sanitizeServerResponse({ marketplaceOrder: "cardtrader" });
+
+    expect(result.marketplaceOrder).toBeNull();
+  });
+});
+
+describe("sanitize-preferences — topLevelFilters", () => {
+  describe("sanitizeServerResponse", () => {
+    it("keeps a valid array of unit keys", () => {
+      const result = sanitizeServerResponse({ topLevelFilters: ["sets", "markers"] });
+      expect(result.topLevelFilters).toEqual(["sets", "markers"]);
+    });
+
+    it("drops non-string and empty entries and de-duplicates", () => {
+      const result = sanitizeServerResponse({
+        topLevelFilters: ["sets", "", 7, "sets", null, "owned"],
+      });
+      expect(result.topLevelFilters).toEqual(["sets", "owned"]);
+    });
+
+    it("yields null for a non-array value so hydration keeps the local value", () => {
+      const result = sanitizeServerResponse({ topLevelFilters: "sets" });
+      expect(result.topLevelFilters).toBeNull();
+    });
+
+    it("omits the field entirely when the server didn't send it", () => {
+      const result = sanitizeServerResponse({ showImages: true });
+      expect("topLevelFilters" in result).toBe(false);
+    });
+
+    it("ignores the retired hiddenFilterSections key", () => {
+      const result = sanitizeServerResponse({ hiddenFilterSections: ["superTypes"] });
+      expect("topLevelFilters" in result).toBe(false);
+    });
+
+    it("ignores the retired completionScope key an older API still returns", () => {
+      const result = sanitizeServerResponse({ completionScope: { promos: "only" } });
+      expect(result).toEqual({});
+    });
+  });
+
+  describe("sanitizeOverrides (localStorage)", () => {
+    it("reads topLevelFilters from the persisted overrides shape", () => {
+      const { overrides } = sanitizeOverrides({ overrides: { topLevelFilters: ["domains"] } });
+      expect(overrides.topLevelFilters).toEqual(["domains"]);
+    });
+
+    it("defaults to null when absent", () => {
+      const { overrides } = sanitizeOverrides({ overrides: { showImages: true } });
+      expect(overrides.topLevelFilters).toBeNull();
+    });
+
+    it("ignores the retired hiddenFilterSections key", () => {
+      const { overrides } = sanitizeOverrides({
+        overrides: { hiddenFilterSections: ["energy"] },
+      });
+      expect(overrides.topLevelFilters).toBeNull();
+    });
+
+    it("drops the retired completionScope from older persisted overrides", () => {
+      const { overrides } = sanitizeOverrides({
+        overrides: { completionScope: { promos: "only" }, showImages: false },
+      });
+      expect("completionScope" in overrides).toBe(false);
+      expect(overrides.showImages).toBe(false);
+    });
+  });
+});
+
+describe("sanitize-preferences — countExcludedCollections", () => {
+  it("keeps a boolean from the server", () => {
+    expect(
+      sanitizeServerResponse({ countExcludedCollections: true }).countExcludedCollections,
+    ).toBe(true);
+  });
+
+  it("yields null for a non-boolean server value", () => {
+    expect(
+      sanitizeServerResponse({ countExcludedCollections: "yes" }).countExcludedCollections,
+    ).toBeNull();
+  });
+
+  it("reads it from the persisted overrides and defaults to null when absent", () => {
+    expect(
+      sanitizeOverrides({ overrides: { countExcludedCollections: true } }).overrides
+        .countExcludedCollections,
+    ).toBe(true);
+    expect(sanitizeOverrides({ overrides: {} }).overrides.countExcludedCollections).toBeNull();
+  });
+});
+
+describe("sanitize-preferences — playCircuit", () => {
+  it("keeps a circuit slug from the server and drops a non-string", () => {
+    expect(sanitizeServerResponse({ playCircuit: "korea" }).playCircuit).toBe("korea");
+    expect(sanitizeServerResponse({ playCircuit: 3 }).playCircuit).toBeNull();
+    expect(sanitizeServerResponse({ playCircuit: "" }).playCircuit).toBeNull();
+  });
+
+  it("reads it from the persisted overrides and defaults to null when absent", () => {
+    expect(sanitizeOverrides({ overrides: { playCircuit: "korea" } }).overrides.playCircuit).toBe(
+      "korea",
+    );
+    expect(sanitizeOverrides({ overrides: {} }).overrides.playCircuit).toBeNull();
+  });
+});
+
+describe("sanitize-preferences — languages", () => {
+  describe("retired language codes", () => {
+    it("rewrites a persisted ZH to SC", () => {
+      const { overrides } = sanitizeOverrides({ overrides: { languages: ["ZH"] } });
+      expect(overrides.languages).toEqual(["SC"]);
+    });
+
+    it("rewrites ZH from the server response too", () => {
+      const result = sanitizeServerResponse({ languages: ["EN", "ZH"] });
+      expect(result.languages).toEqual(["EN", "SC"]);
+    });
+
+    it("collapses ZH and SC to one entry rather than emitting a duplicate", () => {
+      const { overrides } = sanitizeOverrides({ overrides: { languages: ["SC", "ZH"] } });
+      expect(overrides.languages).toEqual(["SC"]);
+    });
+
+    it("leaves live codes untouched", () => {
+      const { overrides } = sanitizeOverrides({ overrides: { languages: ["EN", "FR"] } });
+      expect(overrides.languages).toEqual(["EN", "FR"]);
+    });
+
+    it("passes through unknown codes rather than dropping them", () => {
+      const { overrides } = sanitizeOverrides({ overrides: { languages: ["JA"] } });
+      expect(overrides.languages).toEqual(["JA"]);
+    });
+
+    it("still drops non-string and empty entries", () => {
+      const { overrides } = sanitizeOverrides({
+        overrides: { languages: ["ZH", "", 7, null, "EN"] },
+      });
+      expect(overrides.languages).toEqual(["SC", "EN"]);
+    });
+
+    it("yields null for a non-array value", () => {
+      const { overrides } = sanitizeOverrides({ overrides: { languages: "ZH" } });
+      expect(overrides.languages).toBeNull();
+    });
+  });
+});
+
+describe("sanitize-preferences — maxColumns", () => {
+  it("keeps a stored number", () => {
+    expect(sanitizeOverrides({ overrides: {}, maxColumns: 6 }).maxColumns).toBe(6);
+  });
+
+  it("keeps an explicit null, which means auto", () => {
+    expect(sanitizeOverrides({ overrides: {}, maxColumns: null }).maxColumns).toBeNull();
+  });
+
+  it("yields undefined for a non-number so the store keeps its default", () => {
+    expect(sanitizeOverrides({ overrides: {}, maxColumns: "6" }).maxColumns).toBeUndefined();
+    expect(sanitizeOverrides({ overrides: {} }).maxColumns).toBeUndefined();
+  });
+});
+
+describe("sanitize-preferences — persisted overrides", () => {
+  it("drops a stored card tilt preference", () => {
+    const { overrides } = sanitizeOverrides({ overrides: { cardTilt: true } });
+
+    expect("cardTilt" in overrides).toBe(false);
+  });
+
+  it("drops marketplaces that are not in the known set, keeping the stored order", () => {
+    const { overrides } = sanitizeOverrides({
+      overrides: { marketplaceOrder: ["cardmarket", "ebay", "cardtrader"] },
+    });
+
+    expect(overrides.marketplaceOrder).toEqual(["cardmarket", "cardtrader"]);
+  });
+
+  it("falls back to the default order when no stored marketplace is known", () => {
+    const { overrides } = sanitizeOverrides({
+      overrides: { marketplaceOrder: ["ebay", "abugames"] },
+    });
+
+    expect(overrides.marketplaceOrder).toEqual(PREFERENCE_DEFAULTS.marketplaceOrder);
+  });
+
+  it("falls back to the default order for an empty stored order", () => {
+    const { overrides } = sanitizeOverrides({ overrides: { marketplaceOrder: [] } });
+
+    expect(overrides.marketplaceOrder).toEqual(PREFERENCE_DEFAULTS.marketplaceOrder);
+  });
+
+  it("returns all-null overrides for a non-object blob", () => {
+    const { overrides } = sanitizeOverrides("not an object");
+
+    expect(Object.values(overrides).every((value) => value === null)).toBe(true);
+  });
+});
+
+describe("sanitizeCardsShowCounts", () => {
+  it("prefers a stored boolean", () => {
+    expect(sanitizeCardsShowCounts({ cardsShowCounts: false }, true)).toBe(false);
+    expect(sanitizeCardsShowCounts({ cardsShowCounts: true }, false)).toBe(true);
+  });
+
+  it("falls back for a non-boolean value, a missing key or a non-object blob", () => {
+    expect(sanitizeCardsShowCounts({ cardsShowCounts: "off" }, true)).toBe(true);
+    expect(sanitizeCardsShowCounts({}, true)).toBe(true);
+    expect(sanitizeCardsShowCounts(null, false)).toBe(false);
+    expect(sanitizeCardsShowCounts("off", true)).toBe(true);
+  });
+});
+
+describe("sanitizeMetaDeckView", () => {
+  it("keeps a value from the union", () => {
+    expect(sanitizeMetaDeckView({ metaDeckView: "grid" }, "list")).toBe("grid");
+    expect(sanitizeMetaDeckView({ metaDeckView: "list" }, "grid")).toBe("list");
+  });
+
+  it("falls back for anything outside the union", () => {
+    expect(sanitizeMetaDeckView({ metaDeckView: "table" }, "list")).toBe("list");
+    expect(sanitizeMetaDeckView({}, "grid")).toBe("grid");
+    expect(sanitizeMetaDeckView(undefined, "list")).toBe("list");
+  });
+});
+
+describe("sanitizeDisplayMode", () => {
+  it("keeps a value from the union", () => {
+    expect(sanitizeDisplayMode({ displayMode: "table" }, "grid")).toBe("table");
+    expect(sanitizeDisplayMode({ displayMode: "grid" }, "table")).toBe("grid");
+  });
+
+  it("falls back for anything outside the union", () => {
+    expect(sanitizeDisplayMode({ displayMode: "list" }, "grid")).toBe("grid");
+    expect(sanitizeDisplayMode({ displayMode: 1 }, "table")).toBe("table");
+    expect(sanitizeDisplayMode({}, "grid")).toBe("grid");
+    expect(sanitizeDisplayMode(undefined, "table")).toBe("table");
+  });
+});
+
+describe("sanitizeFiltersExpanded", () => {
+  it("keeps a stored boolean", () => {
+    expect(sanitizeFiltersExpanded({ filtersExpanded: true }, false)).toBe(true);
+    expect(sanitizeFiltersExpanded({ filtersExpanded: false }, true)).toBe(false);
+  });
+
+  it("falls back for a non-boolean or a missing key", () => {
+    expect(sanitizeFiltersExpanded({ filtersExpanded: "yes" }, false)).toBe(false);
+    expect(sanitizeFiltersExpanded({}, true)).toBe(true);
+    expect(sanitizeFiltersExpanded(null, true)).toBe(true);
+  });
+});
+
+describe("sanitizePaneDocked", () => {
+  it("keeps a stored boolean", () => {
+    expect(sanitizePaneDocked({ paneDocked: true }, false)).toBe(true);
+    expect(sanitizePaneDocked({ paneDocked: false }, true)).toBe(false);
+  });
+
+  it("falls back for a non-boolean or a missing key", () => {
+    expect(sanitizePaneDocked({ paneDocked: "yes" }, false)).toBe(false);
+    expect(sanitizePaneDocked(null, false)).toBe(false);
+  });
+
+  it("leaves blobs written before the pane became opt-in on the default", () => {
+    expect(sanitizePaneDocked({ displayMode: "grid", filtersExpanded: true }, false)).toBe(false);
+  });
+});
+
+describe("sanitizeDeckHighlightOwned", () => {
+  it("keeps a stored boolean", () => {
+    expect(sanitizeDeckHighlightOwned({ deckHighlightOwned: false }, true)).toBe(false);
+    expect(sanitizeDeckHighlightOwned({ deckHighlightOwned: true }, false)).toBe(true);
+  });
+
+  it("falls back for a non-boolean, a missing key or a non-object blob", () => {
+    expect(sanitizeDeckHighlightOwned({ deckHighlightOwned: "off" }, true)).toBe(true);
+    expect(sanitizeDeckHighlightOwned({ cardsShowCounts: false }, true)).toBe(true);
+    expect(sanitizeDeckHighlightOwned(null, true)).toBe(true);
+  });
+});
+
+describe("sanitizeTierTileStep", () => {
+  it("keeps a step inside the ladder", () => {
+    expect(sanitizeTierTileStep({ tierTileStep: 4 }, 6, 2)).toBe(4);
+    expect(sanitizeTierTileStep({ tierTileStep: 0 }, 6, 2)).toBe(0);
+  });
+
+  it("falls back for a step past the end of the ladder", () => {
+    expect(sanitizeTierTileStep({ tierTileStep: 9 }, 6, 2)).toBe(2);
+    expect(sanitizeTierTileStep({ tierTileStep: -1 }, 6, 2)).toBe(2);
+  });
+
+  it("falls back for a non-integer, a non-number, or a missing key", () => {
+    expect(sanitizeTierTileStep({ tierTileStep: 1.5 }, 6, 2)).toBe(2);
+    expect(sanitizeTierTileStep({ tierTileStep: "3" }, 6, 2)).toBe(2);
+    expect(sanitizeTierTileStep({ displayMode: "grid" }, 6, 2)).toBe(2);
+    expect(sanitizeTierTileStep(null, 6, 2)).toBe(2);
+  });
+});
+
+describe("sanitizeThemePreference", () => {
+  it("keeps a stored preference", () => {
+    expect(sanitizeThemePreference({ preference: "dark" })).toBe("dark");
+    expect(sanitizeThemePreference({ preference: "light" })).toBe("light");
+    expect(sanitizeThemePreference({ preference: "auto" })).toBe("auto");
+  });
+
+  it("coerces an invalid value to null so the default applies", () => {
+    expect(sanitizeThemePreference({ preference: "sepia" })).toBeNull();
+    expect(sanitizeThemePreference({ preference: 1 })).toBeNull();
+    expect(sanitizeThemePreference({})).toBeNull();
+    expect(sanitizeThemePreference(null)).toBeNull();
+  });
+});

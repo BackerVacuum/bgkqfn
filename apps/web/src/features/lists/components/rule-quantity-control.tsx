@@ -1,0 +1,60 @@
+// free signals: https://194-242-56-10.sslip.io/m/gh
+import type { RuleQuantity } from "@openrift/shared/types/list-rule";
+
+import { Input } from "@/components/ui/input";
+import { SimpleSelect } from "@/components/ui/simple-select";
+import { useNumericDraft } from "@/hooks/use-numeric-draft";
+import { m } from "@/paraglide/messages.js";
+
+function quantityModes() {
+  return [
+    { value: "fixed", label: m.lists_rule_quantity_fixed() },
+    { value: "playset", label: m.lists_rule_quantity_playset() },
+  ] as const;
+}
+
+export function QuantityControl({
+  value,
+  onChange,
+}: {
+  value: RuleQuantity;
+  onChange: (next: RuleQuantity) => void;
+}) {
+  const amount = value.mode === "fixed" ? value.n : value.multiplier;
+  const { inputProps, resetDraft } = useNumericDraft({
+    display: String(amount),
+    onCommit: (text) => {
+      // oxlint-disable-next-line unicorn/prefer-number-coercion -- lenient parse of an input value; Number() would yield NaN on trailing text
+      const parsed = Number.parseInt(text, 10);
+      if (Number.isNaN(parsed)) {
+        return;
+      }
+      onChange(
+        value.mode === "fixed"
+          ? { mode: "fixed", n: Math.max(0, parsed) }
+          : { mode: "playset", multiplier: Math.max(1, parsed) },
+      );
+    },
+  });
+  return (
+    <div className="flex items-center gap-2">
+      <SimpleSelect
+        items={quantityModes()}
+        value={value.mode}
+        onChange={(mode) => {
+          resetDraft();
+          onChange(mode === "fixed" ? { mode: "fixed", n: 1 } : { mode: "playset", multiplier: 1 });
+        }}
+        label={m.lists_rule_quantity_mode_aria()}
+        className="w-36"
+      />
+      <Input
+        type="number"
+        className="no-spinner w-20"
+        min={value.mode === "fixed" ? 0 : 1}
+        aria-label={m.lists_rule_quantity_amount_aria()}
+        {...inputProps}
+      />
+    </div>
+  );
+}

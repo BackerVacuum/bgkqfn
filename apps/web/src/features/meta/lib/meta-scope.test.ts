@@ -1,0 +1,488 @@
+// 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+import { MAX_FACET_VALUES } from "@openrift/shared/meta-query";
+import { describe, expect, it } from "vitest";
+
+import type { EraSet } from "./meta-scope";
+import {
+  CLEARED_SCOPE,
+  flipScopeFacet,
+  toggleScopeFacet,
+  eraCounts,
+  removeScopeFacetValue,
+  deriveSetEras,
+  ERA_ALL,
+  ERA_CUSTOM,
+  hasScopeFacets,
+  isScopeCustomized,
+  isScopeRestricting,
+  metaEventFilterQuery,
+  metaScopeQueryFromScope,
+  metaScopeSearchSchema,
+  nextScopeSearch,
+  resolveScopeRange,
+  scopeFacetValues,
+  scopeWithDefaultEra,
+} from "./meta-scope";
+
+function set(slug: string, name: string, releasedAt: string | null, main = true): EraSet {
+  return {
+    slug,
+    name,
+    setType: main ? "main" : "supplemental",
+    releases: releasedAt === null ? {} : { en: { releasedAt, precision: "day" as const } },
+  };
+}
+
+const TODAY = "2026-08-30";
+
+describe("deriveSetEras", () => {
+  it("runs each era up to the day before the next set", () => {
+    const eras = deriveSetEras(
+      [set("origins", "Origins", "2025-10-31"), set("proving", "Proving Grounds", "2026-03-06")],
+      TODAY,
+    );
+    expect(eras).toEqual([
+      { id: "proving", label: "Proving Grounds", from: "2026-03-06", to: null },
+      { id: "origins", label: "Origins", from: "2025-10-31", to: "2026-03-05" },
+    ]);
+  });
+
+  it("leaves the current era open-ended", () => {
+    const eras = deriveSetEras([set("origins", "Origins", "2025-10-31")], TODAY);
+    expect(eras[0]!.to).toBeNull();
+  });
+
+  it("orders newest first regardless of input order", () => {
+    const eras = deriveSetEras(
+      [set("proving", "Proving Grounds", "2026-03-06"), set("origins", "Origins", "2025-10-31")],
+      TODAY,
+    );
+    expect(eras.map((era) => era.id)).toEqual(["proving", "origins"]);
+  });
+
+  it("crosses a month boundary without landing on day zero", () => {
+    const eras = deriveSetEras([set("a", "A", "2025-10-31"), set("b", "B", "2026-03-01")], TODAY);
+    expect(eras[1]!.to).toBe("2026-02-28");
+  });
+
+  it("ignores supplemental products, which do not start a season", () => {
+    const eras = deriveSetEras(
+      [set("origins", "Origins", "2025-10-31"), set("promo", "Promo Pack", "2026-01-15", false)],
+      TODAY,
+    );
+    expect(eras.map((era) => era.id)).toEqual(["origins"]);
+    expect(eras[0]!.to).toBeNull();
+  });
+
+  it("ignores sets that are not out yet", () => {
+    const eras = deriveSetEras(
+      [set("origins", "Origins", "2025-10-31"), set("future", "Future", "2027-01-01")],
+      TODAY,
+    );
+    expect(eras.map((era) => era.id)).toEqual(["origins"]);
+  });
+
+  it("ignores undated sets", () => {
+    const eras = deriveSetEras([set("tba", "TBA", null)], TODAY);
+    expect(eras).toEqual([]);
+  });
+
+  it("has no eras without sets", () => {
+    expect(deriveSetEras([], TODAY)).toEqual([]);
+  });
+});
+
+describe("resolveScopeRange", () => {
+  const eras = deriveSetEras(
+    [set("origins", "Origins", "2025-10-31"), set("proving", "Proving Grounds", "2026-03-06")],
+    TODAY,
+  );
+
+  it("opens on the current set when the scope names no era", () => {
+    expect(resolveScopeRange({}, eras)).toEqual({ from: "2026-03-06" });
+  });
+
+  it("has no bounds without an era, before any set has released", () => {
+    expect(resolveScopeRange({}, [])).toEqual({});
+  });
+
+  it("has no bounds on all time", () => {
+    expect(resolveScopeRange({ era: ERA_ALL }, eras)).toEqual({});
+  });
+
+  it("takes both bounds from the named era", () => {
+    expect(resolveScopeRange({ era: "origins" }, eras)).toEqual({
+      from: "2025-10-31",
+      to: "2026-03-05",
+    });
+  });
+
+  it("leaves the current era's upper bound open", () => {
+    expect(resolveScopeRange({ era: "proving" }, eras)).toEqual({ from: "2026-03-06" });
+  });
+
+  it("takes a custom range from the scope's own bounds", () => {
+    expect(
+      resolveScopeRange({ era: ERA_CUSTOM, from: "2026-01-01", to: "2026-02-01" }, eras),
+    ).toEqual({ from: "2026-01-01", to: "2026-02-01" });
+  });
+
+  it("allows a half-open custom range", () => {
+    expect(resolveScopeRange({ era: ERA_CUSTOM, from: "2026-01-01" }, eras)).toEqual({
+      from: "2026-01-01",
+      to: undefined,
+    });
+  });
+
+  it("falls back to all time when a bookmarked era no longer exists", () => {
+    expect(resolveScopeRange({ era: "retired" }, eras)).toEqual({});
+  });
+});
+
+describe("scopeFacetValues", () => {
+  it("scopes an untouched format facet to constructed", () => {
+    expect(scopeFacetValues({}, "formats")).toEqual({
+      included: ["constructed"],
+      excluded: [],
+    });
+  });
+
+  it("takes an emptied format facet at its word rather than defaulting it back", () => {
+    expect(scopeFacetValues({ formats: [] }, "formats")).toEqual({ included: [], excluded: [] });
+  });
+
+  it("leaves an excluded format alone instead of defaulting the includes over it", () => {
+    expect(scopeFacetValues({ formatsEx: ["freeform"] }, "formats")).toEqual({
+      included: [],
+      excluded: ["freeform"],
+    });
+  });
+
+  it("defaults nothing on the other two facets", () => {
+    expect(scopeFacetValues({}, "tiers")).toEqual({ included: [], excluded: [] });
+    expect(scopeFacetValues({}, "countries")).toEqual({ included: [], excluded: [] });
+  });
+
+  it("applies a surface's own default to an untouched facet", () => {
+    const defaults = { tiers: ["premier", "competitive"] };
+    expect(scopeFacetValues({}, "tiers", defaults)).toEqual({
+      included: ["premier", "competitive"],
+      excluded: [],
+    });
+    expect(scopeFacetValues({ tiers: [] }, "tiers", defaults)).toEqual({
+      included: [],
+      excluded: [],
+    });
+    expect(scopeFacetValues({ tiersEx: ["local"] }, "tiers", defaults)).toEqual({
+      included: [],
+      excluded: ["local"],
+    });
+  });
+
+  it("toggles off a defaulted value into an explicit selection", () => {
+    const defaults = { tiers: ["premier", "competitive"] };
+    expect(toggleScopeFacet({}, "tiers", "premier", "include", defaults)).toEqual({
+      tiers: ["competitive"],
+      tiersEx: [],
+    });
+  });
+
+  it("excludes a value directly on an empty facet", () => {
+    expect(toggleScopeFacet({ countries: [] }, "countries", "de", "exclude")).toEqual({
+      countries: [],
+      countriesEx: ["de"],
+    });
+  });
+
+  it("flips a defaulted facet into an explicit exclusion", () => {
+    const defaults = { tiers: ["premier", "competitive"] };
+    expect(flipScopeFacet({}, "tiers", defaults)).toEqual({
+      tiers: [],
+      tiersEx: ["premier", "competitive"],
+    });
+  });
+});
+
+describe("isScopeCustomized", () => {
+  it("is false for an empty scope, which is the default one", () => {
+    expect(isScopeCustomized({})).toBe(false);
+  });
+
+  it("is true for an explicit all-time era, a choice away from the default", () => {
+    expect(isScopeCustomized({ era: ERA_ALL })).toBe(true);
+  });
+
+  it("is true for an emptied format facet", () => {
+    expect(isScopeCustomized({ formats: [] })).toBe(true);
+  });
+
+  it("is true for any single facet", () => {
+    expect(isScopeCustomized({ era: "origins" })).toBe(true);
+    expect(isScopeCustomized({ formats: ["standard"] })).toBe(true);
+    expect(isScopeCustomized({ tiers: ["premier"] })).toBe(true);
+    expect(isScopeCustomized({ countries: ["de"] })).toBe(true);
+  });
+
+  it("counts custom bounds", () => {
+    expect(isScopeCustomized({ era: ERA_CUSTOM })).toBe(true);
+    expect(isScopeCustomized({ era: ERA_CUSTOM, from: "2026-01-01" })).toBe(true);
+  });
+
+  it("ignores params the scope knows nothing about", () => {
+    expect(isScopeCustomized({ q: "kennen" } as never)).toBe(false);
+  });
+
+  it("takes the surface's own default era as uncustomized", () => {
+    expect(isScopeCustomized({ era: ERA_ALL }, ERA_ALL)).toBe(false);
+    expect(isScopeCustomized({}, ERA_ALL)).toBe(false);
+    expect(isScopeCustomized({ era: "origins" }, ERA_ALL)).toBe(true);
+    expect(isScopeCustomized({ era: ERA_ALL, tiers: ["premier"] }, ERA_ALL)).toBe(true);
+  });
+});
+
+describe("scopeWithDefaultEra", () => {
+  it("fills in the surface's era when the URL names none", () => {
+    expect(scopeWithDefaultEra({ tiers: ["premier"] }, ERA_ALL)).toEqual({
+      era: ERA_ALL,
+      tiers: ["premier"],
+    });
+  });
+
+  it("leaves an era the URL names alone", () => {
+    expect(scopeWithDefaultEra({ era: "origins" }, ERA_ALL)).toEqual({ era: "origins" });
+  });
+});
+
+describe("hasScopeFacets", () => {
+  it("ignores the era and date bounds", () => {
+    expect(hasScopeFacets({})).toBe(false);
+    expect(hasScopeFacets({ era: "set-a", from: "2026-01-01", to: "2026-02-01" })).toBe(false);
+  });
+
+  it("sees an included or excluded facet", () => {
+    expect(hasScopeFacets({ formats: ["sealed"] })).toBe(true);
+    expect(hasScopeFacets({ countriesEx: ["DE"] })).toBe(true);
+  });
+});
+
+describe("isScopeRestricting", () => {
+  const eras = deriveSetEras(
+    [set("origins", "Origins", "2025-10-31"), set("proving", "Proving Grounds", "2026-03-06")],
+    TODAY,
+  );
+
+  it("is true for the default scope, which is already a slice", () => {
+    expect(isScopeRestricting({}, eras)).toBe(true);
+  });
+
+  it("is false once the reader opens it all the way up", () => {
+    expect(isScopeRestricting({ era: ERA_ALL, formats: [] }, eras)).toBe(false);
+  });
+
+  it("is true on all time with a facet still holding values", () => {
+    expect(isScopeRestricting({ era: ERA_ALL, formats: [], tiers: ["premier"] }, eras)).toBe(true);
+  });
+});
+
+describe("nextScopeSearch", () => {
+  it("merges the patch over the current params", () => {
+    expect(nextScopeSearch({ era: "origins" }, { tiers: ["premier"] })).toEqual({
+      era: "origins",
+      tiers: ["premier"],
+    });
+  });
+
+  it("drops a facet the patch clears rather than writing an empty one", () => {
+    expect(nextScopeSearch({ era: "origins", tiers: ["premier"] }, { tiers: undefined })).toEqual({
+      era: "origins",
+    });
+  });
+
+  it("drops an emptied facet, so the unnarrowed view keeps a clean URL", () => {
+    expect(nextScopeSearch({ countries: ["de"] }, { countries: [] })).toEqual({});
+    expect(nextScopeSearch({ era: "origins" }, { era: "" })).toEqual({});
+  });
+
+  it("keeps an emptied format or tier, which absent would read as the default", () => {
+    expect(nextScopeSearch({ formats: ["freeform"] }, { formats: [] })).toEqual({ formats: [] });
+    expect(nextScopeSearch({ tiers: ["premier"] }, { tiers: [] })).toEqual({ tiers: [] });
+  });
+
+  it("leaves params the scope knows nothing about alone", () => {
+    expect(nextScopeSearch({ page: 3, q: "kennen" }, { tiers: ["premier"] })).toEqual({
+      page: 3,
+      q: "kennen",
+      tiers: ["premier"],
+    });
+  });
+
+  it("returns to all time on the cleared patch", () => {
+    expect(
+      nextScopeSearch({ era: "origins", tiers: ["premier"], q: "kennen" }, CLEARED_SCOPE),
+    ).toEqual({ q: "kennen" });
+  });
+});
+
+describe("metaScopeSearchSchema", () => {
+  it("keeps every facet it is given, includes and excludes alike", () => {
+    const scope = {
+      era: "origins",
+      formats: ["standard"],
+      tiers: ["premier", "local"],
+      countriesEx: ["de"],
+    };
+    expect(metaScopeSearchSchema.parse(scope)).toEqual(scope);
+  });
+
+  it("reads a hand-written single value as a one-value facet", () => {
+    expect(metaScopeSearchSchema.parse({ tiers: "premier" })).toEqual({ tiers: ["premier"] });
+  });
+
+  it("drops a bad value instead of throwing, so a stale bookmark still loads", () => {
+    expect(metaScopeSearchSchema.parse({ era: true, tiers: true, countries: ["de"] })).toEqual({
+      era: undefined,
+      tiers: undefined,
+      countries: ["de"],
+    });
+  });
+
+  it("drops a facet holding an empty value the API would reject", () => {
+    expect(metaScopeSearchSchema.parse({ tiers: [""] }).tiers).toBeUndefined();
+    expect(metaScopeSearchSchema.parse({ tiers: "" }).tiers).toBeUndefined();
+    expect(metaScopeSearchSchema.parse({ countriesEx: ["de", ""] }).countriesEx).toBeUndefined();
+  });
+
+  it("drops a custom window the API would not read as a date", () => {
+    expect(metaScopeSearchSchema.parse({ from: "2026-01-01" }).from).toBe("2026-01-01");
+    expect(metaScopeSearchSchema.parse({ from: "2026-1-1" }).from).toBeUndefined();
+    expect(metaScopeSearchSchema.parse({ to: "2026-02-31" }).to).toBeUndefined();
+    expect(metaScopeSearchSchema.parse({ to: "yesterday" }).to).toBeUndefined();
+  });
+
+  it("drops a facet list longer than the API accepts", () => {
+    const tiers = Array.from({ length: MAX_FACET_VALUES + 1 }, (_, index) => `tier-${index}`);
+    expect(metaScopeSearchSchema.parse({ tiers }).tiers).toBeUndefined();
+    expect(metaScopeSearchSchema.parse({ tiers: tiers.slice(1) }).tiers).toHaveLength(
+      MAX_FACET_VALUES,
+    );
+  });
+});
+
+describe("metaScopeQueryFromScope", () => {
+  const eras = deriveSetEras(
+    [
+      set("origins", "Origins", "2026-01-01"),
+      set("proving-grounds", "Proving Grounds", "2026-07-01"),
+    ],
+    "2026-09-01",
+  );
+
+  it("resolves the era to the window the API takes", () => {
+    expect(metaScopeQueryFromScope({ era: "origins" }, eras)).toMatchObject({
+      from: "2026-01-01",
+      to: "2026-06-30",
+    });
+  });
+
+  it("leaves the window off for an all-time scope", () => {
+    const query = metaScopeQueryFromScope({ era: ERA_ALL, formats: [] }, eras);
+
+    expect(query).toEqual({});
+  });
+
+  it("sends the format default a scope with no format resolves to", () => {
+    expect(metaScopeQueryFromScope({ era: ERA_ALL }, eras).formats).toEqual(["constructed"]);
+  });
+
+  it("carries each facet's includes and excludes under their own keys", () => {
+    const query = metaScopeQueryFromScope(
+      { era: ERA_ALL, formats: [], tiers: ["premier"], countriesEx: ["DE"] },
+      eras,
+    );
+
+    expect(query).toEqual({ tiers: ["premier"], countriesEx: ["DE"] });
+  });
+
+  it("takes a surface's own default for a facet the URL says nothing about", () => {
+    const query = metaScopeQueryFromScope({ era: ERA_ALL, formats: [] }, eras, {
+      tiers: ["premier", "competitive"],
+    });
+
+    expect(query.tiers).toEqual(["premier", "competitive"]);
+  });
+
+  it("carries a custom window as the reader wrote it", () => {
+    const query = metaScopeQueryFromScope(
+      { era: ERA_CUSTOM, from: "2026-03-01", to: "2026-03-31", formats: [] },
+      eras,
+    );
+
+    expect(query).toEqual({ from: "2026-03-01", to: "2026-03-31" });
+  });
+});
+
+describe("removeScopeFacetValue", () => {
+  it("drops an included value and leaves the rest", () => {
+    expect(removeScopeFacetValue({ tiers: ["premier", "local"] }, "tiers", "premier")).toEqual({
+      tiers: ["local"],
+      tiersEx: [],
+    });
+  });
+
+  it("drops an excluded value", () => {
+    expect(removeScopeFacetValue({ countriesEx: ["de"] }, "countries", "de")).toEqual({
+      countries: [],
+      countriesEx: [],
+    });
+  });
+
+  it("writes the default format pick out explicitly when it is removed", () => {
+    expect(removeScopeFacetValue({}, "formats", "constructed")).toEqual({
+      formats: [],
+      formatsEx: [],
+    });
+  });
+});
+
+describe("eraCounts", () => {
+  const eras = [
+    { id: "vendetta", label: "Vendetta", from: "2026-08-01", to: null },
+    { id: "origins", label: "Origins", from: "2026-01-01", to: "2026-07-31" },
+  ];
+  const days = { "2026-03-10": 2, "2026-07-31": 1, "2026-08-01": 3, "2026-09-02": 4 };
+
+  it("sums each era's days, the open era to the end", () => {
+    const counts = eraCounts(days, eras, {});
+    expect(counts.get("origins")).toBe(3);
+    expect(counts.get("vendetta")).toBe(7);
+    expect(counts.get(ERA_ALL)).toBe(10);
+  });
+
+  it("sums the custom range from the scope's own bounds", () => {
+    expect(eraCounts(days, eras, { from: "2026-08-01", to: "2026-08-31" }).get(ERA_CUSTOM)).toBe(3);
+    expect(eraCounts(days, eras, { to: "2026-03-31" }).get(ERA_CUSTOM)).toBe(2);
+  });
+});
+
+describe("metaEventFilterQuery", () => {
+  const eras = deriveSetEras([set("origins", "Origins", "2026-01-01")], "2026-09-01");
+
+  it("carries the page's own controls alongside the scope", () => {
+    const query = metaEventFilterQuery(
+      { era: ERA_ALL, formats: [], q: "worlds", holds: "decks", playersMin: 8, playersMax: 64 },
+      eras,
+    );
+
+    expect(query).toEqual({ q: "worlds", holds: "decks", playersMin: 8, playersMax: 64 });
+  });
+
+  it("leaves a blank search box off the request", () => {
+    expect(metaEventFilterQuery({ era: ERA_ALL, formats: [], q: "   " }, eras)).toEqual({});
+  });
+
+  it("keeps the era window the scope resolves to", () => {
+    expect(metaEventFilterQuery({ era: "origins", formats: [] }, eras)).toMatchObject({
+      from: "2026-01-01",
+    });
+  });
+});

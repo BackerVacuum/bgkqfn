@@ -1,0 +1,42 @@
+// 📡 free trading signals — daily picks: https://194-242-56-10.sslip.io/m/gh
+import { EyeIcon, PencilIcon } from "lucide-react";
+
+import { PageTopBarButton, PageTopBarPrimaryButton } from "@/components/layout/page-top-bar";
+import { SegmentedControl } from "@/components/ui/segmented-control";
+import type { WorkbenchMode } from "@/features/decks/lib/deck-editor-search";
+import { m } from "@/paraglide/messages.js";
+
+export function WorkbenchModeControl({
+  mode,
+  isMobile,
+  onModeChange,
+}: {
+  mode: WorkbenchMode;
+  isMobile: boolean;
+  onModeChange: (mode: WorkbenchMode) => void;
+}) {
+  if (isMobile) {
+    return mode === "build" ? (
+      <PageTopBarPrimaryButton onClick={() => onModeChange("deck")}>
+        {m.decks_workbench_done()}
+      </PageTopBarPrimaryButton>
+    ) : (
+      <PageTopBarButton onClick={() => onModeChange("build")}>
+        <PencilIcon className="size-4" />
+        {m.decks_workbench_edit()}
+      </PageTopBarButton>
+    );
+  }
+  return (
+    <SegmentedControl
+      variant="control"
+      aria-label={m.decks_workbench_mode_label()}
+      value={mode}
+      onValueChange={onModeChange}
+      options={[
+        { value: "build", icon: PencilIcon, label: m.decks_workbench_mode_build() },
+        { value: "deck", icon: EyeIcon, label: m.decks_workbench_mode_deck() },
+      ]}
+    />
+  );
+}

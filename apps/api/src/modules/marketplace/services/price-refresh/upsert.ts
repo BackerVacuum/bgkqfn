@@ -1,0 +1,136 @@
+/**
+ * Per fetch cycle: one `marketplace_products` row per SKU and one
+ * `marketplace_product_prices` row per (product, recorded_at). The unmatched
+ * products panel and fuzzy name match read `marketplace_products` directly.
+ */
+
+import { chunk } from "@openrift/shared/collections";
+import type { Logger } from "@openrift/shared/logger";
+import { skuKey } from "@openrift/shared/marketplace-sku-key";
+import type { Marketplace } from "@openrift/shared/types/pricing";
+
+import type { Repos } from "../../../../deps.js";
+import type { PriceColumns, StagingRow } from "../../lib/marketplace-configs.js";
+import type { LoadedIgnoredKeys } from "../../repositories/price-refresh.js";
+import type { GroupRow, UpsertCounts } from "./types.js";
+
+const BATCH_SIZE = 200;
+
+/**
+ * Skip a staging row if its externalId is in `productIds` (whole-product
+ * ignore) or its `externalId::finish::language` tuple is in `variantKeys`.
+ */
+export function loadIgnoredKeys(
+  priceRefresh: Repos["priceRefresh"],
+  marketplace: Marketplace,
+): Promise<LoadedIgnoredKeys> {
+  return priceRefresh.loadIgnoredKeys(marketplace);
+}
+
+/** Preserves existing name/abbreviation on conflict when not provided. */
+export async function upsertMarketplaceGroups(
+  priceRefresh: Repos["priceRefresh"],
+  marketplace: Marketplace,
+  groups: GroupRow[],
+): Promise<void> {
+  await priceRefresh.upsertGroups(marketplace, groups);
+}
+
+function pickPrices(row: PriceColumns): PriceColumns {
+  return {
+    marketCents: row.marketCents,
+    lowCents: row.lowCents,
+    zeroLowCents: row.zeroLowCents,
+    midCents: row.midCents,
+    highCents: row.highCents,
+    trendCents: row.trendCents,
+    avg1Cents: row.avg1Cents,
+    avg7Cents: row.avg7Cents,
+    avg30Cents: row.avg30Cents,
+  };
+}
+
+interface ProductPriceInsertRow extends PriceColumns {
+  marketplaceProductId: string;
+  recordedAt: Date;
+}
+
+export async function upsertPriceData(
+  priceRefresh: Repos["priceRefresh"],
+  log: Logger,
+  marketplace: Marketplace,
+  allStaging: StagingRow[],
+): Promise<UpsertCounts> {
+  const repo = priceRefresh;
+
+  // Groups/names update on conflict; they legitimately drift over time.
+  const uniqueSkus = new Map<
+    string,
+    {
+      externalId: number;
+      finish: string;
+      language: string | null;
+      groupId: number;
+      productName: string;
+    }
+  >();
+  for (const staging of allStaging) {
+    uniqueSkus.set(skuKey(staging.externalId, staging.finish, staging.language), {
+      externalId: staging.externalId,
+      finish: staging.finish,
+      language: staging.language,
+      groupId: staging.groupId,
+      productName: staging.productName,
+    });
+  }
+
+  const productIdByKey = new Map<string, string>();
+  if (uniqueSkus.size > 0) {
+    const skus = [...uniqueSkus.values()];
+    for (const batch of chunk(skus, BATCH_SIZE)) {
+      const products = await repo.upsertProductsForMarketplace(marketplace, batch);
+      for (const row of products) {
+        productIdByKey.set(skuKey(row.externalId, row.finish, row.language), row.id);
+      }
+    }
+  }
+
+  // Staging rows sharing a (product, recorded_at) collapse to the last
+  // write; the upsert's DO UPDATE handles any remaining duplicates.
+  const uniquePrices = new Map<string, ProductPriceInsertRow>();
+  for (const staging of allStaging) {
+    const productId = productIdByKey.get(
+      skuKey(staging.externalId, staging.finish, staging.language),
+    );
+    if (productId === undefined) {
+      continue;
+    }
+    uniquePrices.set(`${productId}|${staging.recordedAt.toISOString()}`, {
+      marketplaceProductId: productId,
+      recordedAt: staging.recordedAt,
+      ...pickPrices(staging),
+    });
+  }
+
+  const priceRows = [...uniquePrices.values()];
+  if (priceRows.length > 0) {
+    log.info(`${priceRows.length} price rows across ${uniqueSkus.size} SKUs`);
+  }
+
+  let newPrices = 0;
+  let updatedPrices = 0;
+  for (const batch of chunk(priceRows, BATCH_SIZE)) {
+    const { inserted, updated } = await repo.upsertProductPrices(batch);
+    newPrices += inserted;
+    updatedPrices += updated;
+  }
+
+  return {
+    prices: {
+      total: priceRows.length,
+      new: newPrices,
+      updated: updatedPrices,
+      unchanged: priceRows.length - newPrices - updatedPrices,
+    },
+  };
+}

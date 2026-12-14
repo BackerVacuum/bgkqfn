@@ -1,0 +1,134 @@
+import { evaluateListRule, evaluateListRules, expandList } from "@openrift/shared/list-rule-eval";
+import type { ListIntent, ListKind } from "@openrift/shared/types/api/list";
+
+import { useCards } from "@/features/cards/hooks/use-cards";
+import { useCatalogSearchVocabulary } from "@/features/cards/hooks/use-catalog-search-vocabulary";
+import { usePrices } from "@/features/cards/hooks/use-prices";
+import { useCollections } from "@/features/collections/hooks/use-collections";
+import { useCustomTagAssignments } from "@/features/collections/hooks/use-custom-tag-assignments";
+import { useOwnedCount } from "@/features/collections/hooks/use-owned-count";
+import { RuleList } from "@/features/lists/components/rule-list";
+import { useCopyRuleEvalContext } from "@/features/lists/hooks/use-copy-rule-eval-context";
+import { ownedCopiesFromCounts } from "@/features/lists/lib/rule-owned-copies";
+import { serializeRules } from "@/features/rules/lib/rule-draft";
+import type { RuleWording } from "@/features/rules/lib/rule-wording";
+import { matchLabel } from "@/features/rules/lib/rule-wording";
+import { useRuleEditorStore } from "@/features/rules/stores/rule-editor-store";
+import { useKeywordReverseMap } from "@/hooks/use-keyword-reverse-map";
+import { m } from "@/paraglide/messages.js";
+
+/**
+ * Both intents draw on the owner's personal copies only, mirroring the
+ * server's `ownedRowsForUser`. An organize list may hold group-shared copies
+ * added by hand, but a rule never produces one.
+ */
+export function CopyRuleEditor({
+  intent,
+  kind,
+  wording,
+}: {
+  intent: ListIntent;
+  kind: ListKind;
+  wording: RuleWording;
+}) {
+  const { data: collections } = useCollections();
+  const rules = useRuleEditorStore((state) => state.rules);
+  const ruleCombine = useRuleEditorStore((state) => state.ruleCombine);
+  const ctx = useCopyRuleEvalContext(intent);
+
+  const collectionOptions = collections.map((collection) => ({
+    value: collection.id,
+    label: collection.name,
+  }));
+
+  const serialized = serializeRules(rules, kind);
+  // Undefined while copies load; the UI shows no count, never a misleading zero.
+  const perRuleCounts = ctx
+    ? serialized.map((rule) => evaluateListRule(rule, kind, ctx).length)
+    : undefined;
+  const previewCount =
+    ctx && rules.length > 0
+      ? expandList(kind, [], evaluateListRules(serialized, kind, ctx, ruleCombine)).length
+      : null;
+
+  return (
+    <RuleList
+      intent={intent}
+      kind={kind}
+      wording={wording}
+      collectionOptions={collectionOptions}
+      perRuleCounts={perRuleCounts}
+      footer={
+        rules.length >= 2 && previewCount !== null ? (
+          <p className="text-muted-foreground -mt-1 text-sm">
+            {m.lists_rule_combined_match({ label: matchLabel(previewCount, kind) })}
+          </p>
+        ) : null
+      }
+    />
+  );
+}
+
+/** Under sum or netting, the combined footer total need not equal the sum of the per-rule counts. */
+export function CardRuleEditor({
+  intent,
+  kind,
+  wording,
+}: {
+  intent: ListIntent;
+  kind: ListKind;
+  wording: RuleWording;
+}) {
+  const { allPrintings, printingsById } = useCards();
+  const customTagAssignments = useCustomTagAssignments();
+  const rules = useRuleEditorStore((state) => state.rules);
+  const ruleCombine = useRuleEditorStore((state) => state.ruleCombine);
+
+  // Owned counts only fetched when a rule nets, to skip the work otherwise.
+  const needsOwned = rules.some((rule) => rule.netOwned);
+  const { data: ownedCounts } = useOwnedCount(needsOwned);
+  const ownedCopies = ownedCopiesFromCounts(needsOwned ? ownedCounts : undefined, printingsById);
+
+  // Serialized from the reactive `rules` value, not the store's `buildRules`
+  // (which reads `get()`), so the React Compiler tracks it as a dependency.
+  const serialized = serializeRules(rules, kind);
+  const priceLookup = usePrices();
+  const vocabulary = useCatalogSearchVocabulary();
+  const keywordReverseMap = useKeywordReverseMap();
+  const ctx = {
+    catalog: allPrintings,
+    ownedCopies,
+    customTagAssignments,
+    priceLookup,
+    vocabulary,
+    keywordReverseMap,
+  };
+  const perRuleCounts = serialized.map((rule) => evaluateListRule(rule, kind, ctx).length);
+  const previewCount =
+    rules.length > 0
+      ? expandList(kind, [], evaluateListRules(serialized, kind, ctx, ruleCombine)).length
+      : null;
+
+  // Distinguishes a shortfall count (every rule nets owned copies) from a
+  // match count, for the footer phrasing below.
+  const allNet = rules.every((rule) => rule.netOwned);
+
+  return (
+    <RuleList
+      intent={intent}
+      kind={kind}
+      wording={wording}
+      collectionOptions={[]}
+      perRuleCounts={perRuleCounts}
+      footer={
+        rules.length >= 2 && previewCount !== null ? (
+          <p className="text-muted-foreground -mt-1 text-sm">
+            {allNet
+              ? m.lists_rule_combined_missing({ label: matchLabel(previewCount, kind) })
+              : m.lists_rule_combined_match({ label: matchLabel(previewCount, kind) })}
+          </p>
+        ) : null
+      }
+    />
+  );
+}

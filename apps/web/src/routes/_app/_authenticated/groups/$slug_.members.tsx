@@ -1,0 +1,18 @@
+// 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+import { createFileRoute } from "@tanstack/react-router";
+
+import { ensureFriendGroupDetailCanonical } from "@/features/groups/lib/friend-groups-queries";
+import { privateSeoHead } from "@/lib/seo";
+
+export const Route = createFileRoute("/_app/_authenticated/groups/$slug_/members")({
+  ssr: "data-only",
+  head: () => privateSeoHead("Members"),
+  loader: async ({ context, location, params }) => {
+    await ensureFriendGroupDetailCanonical({
+      queryClient: context.queryClient,
+      userId: context.userId,
+      slug: params.slug,
+      location,
+    });
+  },
+});

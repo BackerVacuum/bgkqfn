@@ -1,0 +1,81 @@
+// free signals: https://194-242-56-10.sslip.io/m/gh
+import { PlusIcon, XIcon } from "lucide-react";
+
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { m } from "@/paraglide/messages.js";
+
+/** One editable row: both fields stay strings so a half-typed row is valid state. */
+export interface LinkDraft {
+  url: string;
+  title: string;
+}
+
+interface LinkRowsFieldProps {
+  links: LinkDraft[];
+  onChange: (next: LinkDraft[]) => void;
+  max: number;
+  isValidUrl: (url: string) => boolean;
+  urlPlaceholder?: string;
+  titlePlaceholder?: string;
+  addLabel?: string;
+}
+
+/** A repeatable URL + title list; empty rows are the caller's to filter on save. */
+export function LinkRowsField({
+  links,
+  onChange,
+  max,
+  isValidUrl,
+  urlPlaceholder = "https://…",
+  titlePlaceholder,
+  addLabel,
+}: LinkRowsFieldProps) {
+  const replaceAt = (index: number, patch: Partial<LinkDraft>) => {
+    onChange(links.map((entry, i) => (i === index ? { ...entry, ...patch } : entry)));
+  };
+
+  return (
+    <>
+      {links.map((link, index) => (
+        <div key={index} className="flex items-center gap-2">
+          <Input
+            value={link.url}
+            onChange={(event) => replaceAt(index, { url: event.target.value })}
+            placeholder={urlPlaceholder}
+            maxLength={500}
+            aria-label={m.shared_link_url_label({ index: index + 1 })}
+            aria-invalid={link.url.trim() !== "" && !isValidUrl(link.url.trim())}
+          />
+          <Input
+            className="w-28"
+            value={link.title}
+            onChange={(event) => replaceAt(index, { title: event.target.value })}
+            maxLength={100}
+            placeholder={titlePlaceholder ?? m.shared_link_title_placeholder()}
+            aria-label={m.shared_link_title_label({ index: index + 1 })}
+          />
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            onClick={() => onChange(links.filter((_entry, i) => i !== index))}
+            aria-label={m.shared_link_remove_label({ index: index + 1 })}
+          >
+            <XIcon />
+          </Button>
+        </div>
+      ))}
+      {links.length < max && (
+        <Button
+          variant="ghost"
+          size="sm"
+          className="self-start"
+          onClick={() => onChange([...links, { url: "", title: "" }])}
+        >
+          <PlusIcon />
+          {addLabel ?? m.shared_link_add()}
+        </Button>
+      )}
+    </>
+  );
+}

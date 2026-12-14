@@ -1,0 +1,142 @@
+// 📡 free trading signals — daily picks: https://194-242-56-10.sslip.io/m/gh
+import { enumLabel } from "@openrift/shared/enum-label";
+import type { AvailableFilters } from "@openrift/shared/filters-available";
+
+import { useFilterValues } from "@/features/cards/hooks/use-card-filters";
+import { buildChannelBreadcrumbs } from "@/features/cards/lib/channel-breadcrumbs";
+import type {
+  FilterDimensionLabels,
+  FilterDimensionState,
+} from "@/features/cards/lib/filter-dimensions";
+import {
+  activeFilterDimensionLabels,
+  countActiveFilterDimensions,
+  entrySourceLabel,
+  ownedBuckets,
+  visibleFilterDimensions,
+} from "@/features/cards/lib/filter-dimensions";
+import { useFilterMetaOptional } from "@/features/cards/lib/filter-meta-context";
+import { useCustomTagList, useEnumOrders, useLanguageLabels } from "@/hooks/use-enums";
+import { formatDomainFilterLabel } from "@/lib/domain";
+
+interface FilterSurface {
+  availableFilters: AvailableFilters;
+  availableLanguages?: string[];
+  hiddenSections?: ReadonlySet<string>;
+  /** See {@link FilterPanelContentProps.visibleCustomTagCategories}. */
+  visibleCustomTagCategories?: ReadonlySet<string>;
+  /** See {@link FilterPanelContentProps.ownedCountMax}; only the Copies row reads it. */
+  ownedCountMax?: number;
+  entrySourceAvailable?: boolean;
+  ownedBucketsHidden?: boolean;
+}
+
+export function useOfferedFilterState(): FilterDimensionState {
+  const { filterState } = useFilterValues();
+  const meta = useFilterMetaOptional();
+  const sourceOff = meta?.entrySourceAvailable !== true && filterState.entrySource.length > 0;
+  const bucketsOff = meta?.ownedBucketsHidden === true && filterState.owned.length > 0;
+  if (!sourceOff && !bucketsOff) {
+    return filterState;
+  }
+  return {
+    ...filterState,
+    entrySource: sourceOff ? [] : filterState.entrySource,
+    owned: bucketsOff ? [] : filterState.owned,
+  };
+}
+
+/**
+ * A hook (not a bare call) so `availableFilters` stays out of the render-heavy
+ * caller: React Compiler treats a value passed into a call as maybe-mutated.
+ */
+export function useVisibleFilterDimensions({
+  availableFilters,
+  availableLanguages,
+  hiddenSections,
+  visibleCustomTagCategories,
+  ownedCountMax,
+  entrySourceAvailable,
+  ownedBucketsHidden,
+}: FilterSurface): ReadonlySet<string> {
+  const { byCategory } = useCustomTagList();
+  const meta = useFilterMetaOptional();
+  const activeState = useOfferedFilterState();
+  const customTagCategoryCount = [...byCategory.keys()].filter((category) =>
+    visibleCustomTagCategories === undefined ? true : visibleCustomTagCategories.has(category),
+  ).length;
+  return visibleFilterDimensions(
+    {
+      availableFilters,
+      availableLanguages,
+      customTagCategoryCount,
+      ownedCountMax,
+      entrySourceAvailable: entrySourceAvailable ?? meta?.entrySourceAvailable,
+      ownedBucketsHidden: ownedBucketsHidden ?? meta?.ownedBucketsHidden,
+    },
+    hiddenSections,
+    activeState,
+  );
+}
+
+/** Promoted units surface their counts on their own chips instead. */
+export function useMoreActiveCount(topLevelUnits: ReadonlySet<string>): number {
+  const filterState = useOfferedFilterState();
+  return countActiveFilterDimensions(filterState, (unit) => !topLevelUnits.has(unit));
+}
+
+/**
+ * Ranges have no single value and surface their dimension name instead ("Price").
+ * Gated by the same demoted-unit set as {@link useMoreActiveCount}.
+ */
+export function useSingleActiveFilterLabel({
+  availableFilters,
+  setDisplayLabel,
+  topLevelUnits,
+}: {
+  availableFilters: AvailableFilters;
+  setDisplayLabel?: (code: string) => string;
+  topLevelUnits: ReadonlySet<string>;
+}): string | undefined {
+  const { labels } = useEnumOrders();
+  const languageLabels = useLanguageLabels();
+  const filterState = useOfferedFilterState();
+  const { byCategory: customTagsByCategory } = useCustomTagList();
+  const channelBreadcrumbs = buildChannelBreadcrumbs(availableFilters.distributionChannels);
+  const markerLabels = new Map(availableFilters.markers.map((m) => [m.slug, m.label]));
+  const channelLabels = new Map(
+    availableFilters.distributionChannels.map((channel) => [
+      channel.slug,
+      channelBreadcrumbs.get(channel.id) ?? channel.label,
+    ]),
+  );
+  const customTagLabels = new Map(
+    [...customTagsByCategory.values()].flat().map((tag) => [tag.slug, tag.label]),
+  );
+  const ownedLabels = new Map<string, string>(
+    ownedBuckets().map((bucket) => [bucket.value, bucket.label]),
+  );
+  // Every resolver falls back to the raw slug when the URL names a value the surface doesn't offer.
+  const dimensionLabels: FilterDimensionLabels = {
+    language: (code) => enumLabel(languageLabels, code),
+    set: (code) => setDisplayLabel?.(code) ?? code,
+    domain: (slug) => formatDomainFilterLabel(slug, labels.domains),
+    rarity: (slug) => enumLabel(labels.rarities, slug),
+    type: (slug) => enumLabel(labels.cardTypes, slug),
+    superType: (slug) => enumLabel(labels.superTypes, slug),
+    artVariant: (slug) => enumLabel(labels.artVariants, slug),
+    finish: (slug) => enumLabel(labels.finishes, slug),
+    marker: (slug) => markerLabels.get(slug) ?? slug,
+    channel: (slug) => channelLabels.get(slug) ?? slug,
+    customTag: (slug) => customTagLabels.get(slug) ?? slug,
+    ownedBucket: (value) => ownedLabels.get(value) ?? value,
+    entrySource: (value) => entrySourceLabel(value),
+    condition: (slug) => enumLabel(labels.conditions, slug),
+  };
+  const entries = activeFilterDimensionLabels(
+    filterState,
+    dimensionLabels,
+    (unit) => !topLevelUnits.has(unit),
+  );
+  return entries.length === 1 ? entries[0] : undefined;
+}

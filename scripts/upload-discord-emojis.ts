@@ -1,0 +1,175 @@
+// 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+/**
+ * Uploads the card-text glyphs as application-owned emojis of a Discord app.
+ *
+ *   bun run discord:emojis              # uses DISCORD_BOT_TOKEN from .env
+ *   bun run discord:emojis -- --dry-run # render only, upload nothing
+ *   bun run discord:emojis -- --force   # re-upload, replacing existing glyphs
+ */
+import { readdir, readFile } from "node:fs/promises";
+import path from "node:path";
+
+import sharp from "sharp";
+
+import { sendWithDiscordRetry } from "../packages/shared/src/discord-rate-limit.js";
+import { requireEnv } from "./env.js";
+
+const API = "https://discord.com/api/v10";
+const REQUEST_TIMEOUT_MS = 10_000;
+const GLYPH_DIR = path.join(import.meta.dirname, "../apps/web/public/images/glyphs");
+
+const SIZE = 128;
+const PAD = 8;
+
+const MAX_ENERGY = 12;
+
+const MONOCHROME = new Set(["might", "exhaust"]);
+
+const OUTLINE_OFFSETS = [
+  [-3, 0],
+  [3, 0],
+  [0, -3],
+  [0, 3],
+  [-2, -2],
+  [2, -2],
+  [-2, 2],
+  [2, 2],
+] as const;
+
+interface GlyphAsset {
+  token: string;
+  png: Buffer;
+}
+
+interface ApplicationEmoji {
+  id: string;
+  name: string;
+}
+
+function transparent(): { r: number; g: number; b: number; alpha: number } {
+  return { r: 0, g: 0, b: 0, alpha: 0 };
+}
+
+function rasterize(svg: Buffer, size: number): Promise<Buffer> {
+  return sharp(svg, { density: 600 })
+    .resize(size, size, { fit: "contain", background: transparent() })
+    .png()
+    .toBuffer();
+}
+
+async function withOutline(svg: Buffer): Promise<Buffer> {
+  const glyph = await rasterize(svg, SIZE - PAD * 2);
+  const silhouette = await sharp(glyph).negate({ alpha: false }).png().toBuffer();
+  return sharp({
+    create: { width: SIZE, height: SIZE, channels: 4, background: transparent() },
+  })
+    .composite([
+      ...OUTLINE_OFFSETS.map(([dx, dy]) => ({ input: silhouette, left: PAD + dx, top: PAD + dy })),
+      { input: glyph, left: PAD, top: PAD },
+    ])
+    .png()
+    .toBuffer();
+}
+
+/** The site renders this badge from a styled span; no source SVG exists to read. */
+function energySvg(amount: number): string {
+  const fontSize = amount > 9 ? 58 : 76;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${SIZE}" height="${SIZE}" viewBox="0 0 ${SIZE} ${SIZE}">
+  <circle cx="64" cy="64" r="56" fill="#ffffff" stroke="#111111" stroke-width="8"/>
+  <text x="64" y="64" text-anchor="middle" dominant-baseline="central" font-family="DejaVu Sans, Arial, sans-serif" font-size="${fontSize}" font-weight="bold" fill="#111111">${amount}</text>
+</svg>`;
+}
+
+/**
+ * Filled glyph variants are a card-frame treatment, never a text glyph, and
+ * are skipped here.
+ */
+async function renderGlyphs(): Promise<GlyphAsset[]> {
+  const entries = await readdir(GLYPH_DIR);
+  const files = entries
+    .filter((file) => file.endsWith(".svg") && !file.endsWith("-filled.svg"))
+    .toSorted();
+  const assets: GlyphAsset[] = [];
+  for (const file of files) {
+    const token = path.basename(file, ".svg").replaceAll("-", "_");
+    const svg = await readFile(path.join(GLYPH_DIR, file));
+    assets.push({
+      token,
+      png: MONOCHROME.has(token) ? await withOutline(svg) : await rasterize(svg, SIZE),
+    });
+  }
+  for (let amount = 0; amount <= MAX_ENERGY; amount++) {
+    assets.push({
+      token: `energy_${amount}`,
+      png: await sharp(Buffer.from(energySvg(amount)))
+        .png()
+        .toBuffer(),
+    });
+  }
+  return assets;
+}
+
+async function discord(token: string, method: string, route: string, body?: unknown) {
+  const result = await sendWithDiscordRetry(
+    (signal) =>
+      fetch(`${API}${route}`, {
+        method,
+        headers: {
+          Authorization: `Bot ${token}`,
+          ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal,
+      }),
+    {
+      timeoutMs: REQUEST_TIMEOUT_MS,
+      sleep: (ms) => Bun.sleep(ms),
+      onRateLimited: (waitMs) => console.log(`Rate limited, waiting ${waitMs / 1000}s`),
+    },
+  );
+  if (!result.ok) {
+    throw new Error(`${method} ${route} failed: ${result.status} ${result.body}`);
+  }
+  return result.response.status === 204 ? undefined : await result.response.json();
+}
+
+const force = process.argv.includes("--force");
+
+if (process.argv.includes("--dry-run")) {
+  const rendered = await renderGlyphs();
+  for (const asset of rendered) {
+    console.log(`  rb_${asset.token}: ${(asset.png.length / 1024).toFixed(1)} KB`);
+  }
+  console.log(`Dry run: ${rendered.length} glyphs rendered, nothing uploaded.`);
+  process.exit(0);
+}
+
+const token = requireEnv("DISCORD_BOT_TOKEN");
+const app = (await discord(token, "GET", "/applications/@me")) as { id: string; name: string };
+const existing = (await discord(token, "GET", `/applications/${app.id}/emojis`)) as {
+  items: ApplicationEmoji[];
+};
+const byName = new Map(existing.items.map((emoji) => [emoji.name, emoji]));
+console.log(`Application ${app.name} (${app.id}): ${existing.items.length} emojis`);
+
+const assets = await renderGlyphs();
+let created = 0;
+let skipped = 0;
+for (const asset of assets) {
+  const name = `rb_${asset.token}`;
+  const current = byName.get(name);
+  if (current && !force) {
+    skipped++;
+    continue;
+  }
+  if (current) {
+    await discord(token, "DELETE", `/applications/${app.id}/emojis/${current.id}`);
+  }
+  await discord(token, "POST", `/applications/${app.id}/emojis`, {
+    name,
+    image: `data:image/png;base64,${asset.png.toString("base64")}`,
+  });
+  created++;
+  console.log(`  ${current ? "replaced" : "created"} ${name}`);
+}
+console.log(`Done: ${created} uploaded, ${skipped} already present.`);

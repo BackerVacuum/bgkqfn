@@ -1,0 +1,363 @@
+// 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+import { USER_SUBMISSION_PROVIDER } from "@openrift/shared/contracts/card-submissions";
+import { countNoun } from "@openrift/shared/strings";
+import type {
+  AdminCardDetailResponse,
+  AdminPrintingImageResponse,
+  AdminPrintingResponse,
+  CandidatePrintingResponse,
+  ProviderSettingResponse,
+} from "@openrift/shared/types/api/admin";
+
+import type { AttentionSubmission } from "@/features/admin/lib/attention-items";
+import { unlinkedGroupCandidates } from "@/features/admin/lib/candidate-groups";
+import { withExistingSideFields } from "@/features/admin/lib/printing-fields";
+import type { SetReleaseYears } from "@/features/admin/lib/set-release-years";
+import {
+  hiddenProviders as hiddenProvidersFor,
+  providerOf,
+} from "@/features/admin/lib/source-compare";
+import type { CreationDraft } from "@/features/catalog-workspace/lib/creation-draft";
+import {
+  draftFromCandidatePrinting,
+  duplicateProbeFromAdminPrinting,
+  findDuplicateCandidates,
+  validateDraft,
+} from "@/features/catalog-workspace/lib/creation-draft";
+import type {
+  FaceSuggestionModel,
+  SuggestionSource,
+} from "@/features/catalog-workspace/lib/face-suggestion-rows";
+import { buildFaceSuggestions } from "@/features/catalog-workspace/lib/face-suggestion-rows";
+import type { PrintingSuggestionModel } from "@/features/catalog-workspace/lib/printing-suggestion-rows";
+import { buildPrintingSuggestions } from "@/features/catalog-workspace/lib/printing-suggestion-rows";
+import type { CardSuggestions } from "@/features/catalog-workspace/lib/suggestion-rows";
+import { buildCardSuggestions } from "@/features/catalog-workspace/lib/suggestion-rows";
+
+interface PassFace {
+  face: AdminPrintingResponse;
+  model: FaceSuggestionModel;
+  uploads: AdminPrintingImageResponse[];
+  failedRehosts: AdminPrintingImageResponse[];
+  pending: boolean;
+}
+
+interface PassPrinting {
+  printing: AdminPrintingResponse;
+  model: PrintingSuggestionModel;
+  pending: boolean;
+}
+
+export interface PassRow {
+  entry: PassPrinting;
+  faces: PassFace[];
+  pending: boolean;
+}
+
+export interface PassDismiss {
+  candidateCardIds: string[];
+  candidatePrintingIds: string[];
+  suggestions: number;
+}
+
+export interface CardPassModel {
+  hiddenProviders: Set<string>;
+  card: CardSuggestions;
+  faces: PassFace[];
+  printings: PassPrinting[];
+  rows: PassRow[];
+  dismiss: PassDismiss;
+}
+
+function faceImageWork(model: FaceSuggestionModel): {
+  uploads: AdminPrintingImageResponse[];
+  failedRehosts: AdminPrintingImageResponse[];
+  pending: boolean;
+} {
+  const uploads = model.images.filter(
+    (image) => !image.isActive && !image.activateWhenRehosted && !image.isReviewed,
+  );
+  const failedRehosts = model.images.filter(
+    (image) => !image.isActive && image.activateWhenRehosted && image.rehostFailure !== null,
+  );
+  return {
+    uploads,
+    failedRehosts,
+    pending:
+      model.suggestions.length > 0 ||
+      model.sourceImages.length > 0 ||
+      uploads.length > 0 ||
+      failedRehosts.length > 0,
+  };
+}
+
+function byRank(printings: readonly AdminPrintingResponse[]): AdminPrintingResponse[] {
+  return printings.toSorted((a, b) => a.canonicalRank - b.canonicalRank || a.side - b.side);
+}
+
+function firstBy<T>(items: readonly T[], key: (item: T) => string): T[] {
+  const seen = new Set<string>();
+  return items.filter((item) => {
+    const value = key(item);
+    if (seen.has(value)) {
+      return false;
+    }
+    seen.add(value);
+    return true;
+  });
+}
+
+export function uniquePrintingsByRank(
+  printings: readonly AdminPrintingResponse[],
+): AdminPrintingResponse[] {
+  return firstBy(byRank(printings), (row) => row.id);
+}
+
+export function buildCardPass(
+  detail: AdminCardDetailResponse,
+  options: {
+    providerSettings: readonly ProviderSettingResponse[];
+    submissions: readonly AttentionSubmission[];
+    costKeywords: readonly string[];
+    isAdmin: boolean;
+  },
+): CardPassModel {
+  const hiddenProviders = hiddenProvidersFor(options.providerSettings, options.isAdmin);
+  const context = {
+    costKeywords: options.costKeywords,
+    setTotals: detail.setTotals,
+    hiddenProviders,
+  };
+  const visibleSources = detail.sources.filter((source) => !hiddenProviders.has(source.provider));
+  const card = buildCardSuggestions({ ...detail, sources: visibleSources }, options.submissions);
+  const ranked = byRank(detail.printings);
+
+  const faces = firstBy(ranked, (row) => row.faceId).map((face): PassFace => {
+    const model = buildFaceSuggestions(detail, face.faceId, context);
+    return { face, model, ...faceImageWork(model) };
+  });
+
+  const printings = uniquePrintingsByRank(ranked).map((printing): PassPrinting => {
+    const model = buildPrintingSuggestions([detail], printing.id, context);
+    return { printing, model, pending: model.suggestions.length > 0 };
+  });
+
+  const facesById = new Map(faces.map((entry) => [entry.face.faceId, entry]));
+  const rows = printings.map((entry): PassRow => {
+    const onPrinting = ranked
+      .filter((row) => row.id === entry.printing.id)
+      .flatMap((row) => facesById.get(row.faceId) ?? []);
+    const printingFaces = firstBy(onPrinting, (face) => face.face.faceId);
+    return {
+      entry,
+      faces: printingFaces,
+      pending: entry.pending || printingFaces.some((face) => face.pending),
+    };
+  });
+
+  const printingDismiss = dismissTargets(
+    [detail],
+    [
+      ...faces.flatMap((entry) => entry.model.sources),
+      ...printings.flatMap((entry) => entry.model.sources),
+    ],
+    hiddenProviders,
+  );
+  const cardRows = card.enterTargets.filter((target) => target.differences > 0);
+
+  return {
+    hiddenProviders,
+    card,
+    faces,
+    printings,
+    rows,
+    dismiss: {
+      candidateCardIds: cardRows.map((target) => target.candidateRowId),
+      candidatePrintingIds: printingDismiss.candidatePrintingIds,
+      suggestions:
+        cardRows.reduce((total, row) => total + row.differences, 0) + printingDismiss.suggestions,
+    },
+  };
+}
+
+export function dismissTargets(
+  details: readonly AdminCardDetailResponse[],
+  sources: readonly SuggestionSource[],
+  hiddenProviders: ReadonlySet<string>,
+): PassDismiss {
+  const sourceRowIds = new Set(
+    details
+      .flatMap((detail) => detail.sources)
+      .filter(
+        (source) =>
+          !hiddenProviders.has(source.provider) && source.provider !== USER_SUBMISSION_PROVIDER,
+      )
+      .map((source) => source.id),
+  );
+  const rows = sources.filter(
+    (source) =>
+      !source.isContributor && source.differences > 0 && sourceRowIds.has(source.candidateCardId),
+  );
+  return {
+    candidateCardIds: [],
+    candidatePrintingIds: [...new Set(rows.map((source) => source.candidatePrintingId))],
+    suggestions: rows.reduce((total, row) => total + row.differences, 0),
+  };
+}
+
+export interface NewPrintingGroup {
+  key: string;
+  candidates: CandidatePrintingResponse[];
+  providers: string[];
+  hasContributor: boolean;
+}
+
+export function newPrintingGroups(
+  detail: AdminCardDetailResponse,
+  hiddenProviders: ReadonlySet<string>,
+): NewPrintingGroup[] {
+  const sourceIds = new Set(
+    detail.sources
+      .filter((source) => !hiddenProviders.has(source.provider))
+      .map((source) => source.id),
+  );
+  const visible = (candidate: CandidatePrintingResponse) =>
+    candidate.printingId === null && sourceIds.has(candidate.candidateCardId);
+  const seen = new Set<string>();
+  const groups: NewPrintingGroup[] = [];
+  for (const candidate of detail.candidatePrintings) {
+    if (!visible(candidate) || seen.has(candidate.id)) {
+      continue;
+    }
+    const members = unlinkedGroupCandidates(detail, candidate.id).filter((member) =>
+      visible(member),
+    );
+    const candidates = members.length === 0 ? [candidate] : members;
+    for (const member of candidates) {
+      seen.add(member.id);
+    }
+    const providers = [
+      ...new Set(candidates.map((member) => providerOf(detail, member.candidateCardId))),
+    ];
+    groups.push({
+      key: candidate.id,
+      candidates,
+      providers,
+      hasContributor: providers.includes(USER_SUBMISSION_PROVIDER),
+    });
+  }
+  return groups;
+}
+
+export function seededPrintingDraft(
+  detail: AdminCardDetailResponse,
+  group: NewPrintingGroup,
+  setReleaseYears: SetReleaseYears,
+  favoriteProviders: ReadonlySet<string>,
+): { draft: CreationDraft | null; ready: boolean } {
+  const card = detail.card;
+  const [lead] = group.candidates;
+  if (card === null || lead === undefined) {
+    return { draft: null, ready: false };
+  }
+  const provider = providerOf(detail, lead.candidateCardId);
+  const draft = {
+    ...draftFromCandidatePrinting(
+      { mode: "existing", id: card.id, slug: card.slug, name: detail.displayName },
+      withExistingSideFields(lead, detail.printings),
+      provider,
+      setReleaseYears,
+      favoriteProviders.has(provider),
+    ),
+    candidatePrintingIds: group.candidates.map((candidate) => candidate.id),
+  };
+  const existing = firstBy(detail.printings, (row) => row.id);
+  const duplicates = findDuplicateCandidates(
+    draft,
+    existing.map((printing) => duplicateProbeFromAdminPrinting(printing)),
+  );
+  return {
+    draft,
+    ready: !group.hasContributor && validateDraft(draft).length === 0 && duplicates.length === 0,
+  };
+}
+
+export function imageOrigin(
+  detail: AdminCardDetailResponse,
+  image: Pick<AdminPrintingImageResponse, "originalUrl" | "uploadedByName">,
+): string {
+  const url = image.originalUrl;
+  if (url === null || !isWebUrl(url)) {
+    return image.uploadedByName === null ? "Uploaded" : `Uploaded by ${image.uploadedByName}`;
+  }
+  const listed = detail.candidatePrintings.find((candidate) => candidate.imageUrl === url);
+  if (listed !== undefined) {
+    return `From ${providerOf(detail, listed.candidateCardId)}`;
+  }
+  return `From ${URL.canParse(url) ? new URL(url).hostname : url}`;
+}
+
+function isWebUrl(url: string): boolean {
+  return url.startsWith("http://") || url.startsWith("https://");
+}
+
+interface PassContributor {
+  name: string;
+  note: string | null;
+}
+
+export function passContributor(
+  detail: AdminCardDetailResponse,
+  submissions: readonly AttentionSubmission[],
+  candidateCardId: string,
+): PassContributor {
+  const source = detail.sources.find((entry) => entry.id === candidateCardId);
+  const submission = submissions.find((entry) => entry.candidateCardId === candidateCardId);
+  return {
+    name: source?.submittedByName ?? submission?.submitterName ?? "Contributor",
+    note: source?.submissionNote ?? submission?.note ?? null,
+  };
+}
+
+export function settledSubmissionIds(
+  detail: AdminCardDetailResponse,
+  submissions: readonly AttentionSubmission[],
+): string[] {
+  const open = new Set(submissions.map((submission) => submission.candidateCardId));
+  return detail.sources
+    .filter(
+      (source) =>
+        source.provider === USER_SUBMISSION_PROVIDER &&
+        source.checkedAt === null &&
+        !open.has(source.id),
+    )
+    .map((source) => source.id);
+}
+
+function uniqueLabels(suggestions: readonly { label: string }[]): string[] {
+  return [...new Set(suggestions.map((suggestion) => suggestion.label))];
+}
+
+export function pendingWork(row: PassRow, cardName: string): string[] {
+  const printingFields = uniqueLabels(row.entry.model.suggestions);
+  const fieldsByFace = row.faces.map((entry) => uniqueLabels(entry.model.suggestions));
+  const faceFields = [...new Set(fieldsByFace.flat())];
+  const where = (field: string): string => {
+    if (row.faces.length < 2) {
+      return row.entry.printing.pairedFace === null ? "" : ` on ${cardName}'s face`;
+    }
+    const on = fieldsByFace.flatMap((fields, index) => (fields.includes(field) ? [index + 1] : []));
+    return on.length === row.faces.length ? " on both faces" : ` on ${cardName}'s face ${on[0]}`;
+  };
+  const newImages = row.faces.reduce(
+    (sum, entry) => sum + entry.model.sourceImages.length + entry.uploads.length,
+    0,
+  );
+  const failed = row.faces.reduce((sum, entry) => sum + entry.failedRehosts.length, 0);
+  return [
+    ...printingFields,
+    ...faceFields.map((field) => `${field}${where(field)}`),
+    ...(newImages > 0 ? [countNoun(newImages, "new image")] : []),
+    ...(failed > 0 ? [countNoun(failed, "failed rehost")] : []),
+  ];
+}

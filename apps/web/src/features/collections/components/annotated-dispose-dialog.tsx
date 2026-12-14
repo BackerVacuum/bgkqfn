@@ -1,0 +1,89 @@
+// 📡 free trading signals — daily picks: https://194-242-56-10.sslip.io/m/gh
+import { enumLabel } from "@openrift/shared/enum-label";
+import type { CopyResponse } from "@openrift/shared/types/api/collection";
+
+import { ConfirmActionDialog } from "@/components/confirm-action-dialog";
+import { printingDisplayName } from "@/features/cards/lib/card-meta";
+import type { PendingAnnotatedDispose } from "@/features/collections/hooks/use-quick-add-actions";
+import { useEnumOrders } from "@/hooks/use-enums";
+import type { EnumLabels } from "@/lib/enum-labels";
+import { m } from "@/paraglide/messages.js";
+
+/** Lists what the copy has recorded, for the confirmation body (e.g. "graded PSA 9.5, notes"). */
+function recordedDetails(copy: CopyResponse, labels: EnumLabels): string[] {
+  const parts: string[] = [];
+  if (copy.grader !== null && copy.grade !== null) {
+    parts.push(
+      m.collections_dialog_annotated_detail_graded({
+        grader: enumLabel(labels.graders, copy.grader),
+        grade: copy.grade,
+      }),
+    );
+  }
+  if (copy.condition !== null) {
+    parts.push(
+      m.collections_dialog_annotated_detail_condition({
+        condition: enumLabel(labels.conditions, copy.condition),
+      }),
+    );
+  }
+  if (copy.isProxy) {
+    parts.push(m.collections_copies_marker_proxy());
+  }
+  if (copy.isAltered) {
+    parts.push(m.collections_dialog_annotated_detail_altered());
+  }
+  if (copy.notesPublic !== null || copy.notesPrivate !== null) {
+    parts.push(m.collections_dialog_annotated_detail_notes());
+  }
+  if (copy.links.length > 0) {
+    parts.push(m.collections_dialog_annotated_detail_links({ count: copy.links.length }));
+  }
+  return parts;
+}
+
+/**
+ * Only appears when a minus-button removal would destroy recorded details;
+ * bare copies are removed silently. Stays mounted with a null `pending` so
+ * open/close animates.
+ */
+export function AnnotatedDisposeDialog({
+  pending,
+  onConfirm,
+  onCancel,
+  isPending,
+}: {
+  pending: PendingAnnotatedDispose | null;
+  onConfirm: () => void;
+  onCancel: () => void;
+  isPending: boolean;
+}) {
+  const { labels } = useEnumOrders();
+  const details = pending ? recordedDetails(pending.copy, labels) : [];
+  return (
+    <ConfirmActionDialog
+      open={pending !== null}
+      onOpenChange={(open) => {
+        if (!open) {
+          onCancel();
+        }
+      }}
+      title={m.collections_dialog_annotated_title()}
+      description={
+        pending
+          ? details.length > 0
+            ? m.collections_dialog_annotated_body_with_details({
+                card: printingDisplayName(pending.printing),
+                details: details.join(", "),
+              })
+            : m.collections_dialog_annotated_body({
+                card: printingDisplayName(pending.printing),
+              })
+          : ""
+      }
+      confirmLabel={m.collections_dialog_annotated_confirm()}
+      isPending={isPending}
+      onConfirm={onConfirm}
+    />
+  );
+}

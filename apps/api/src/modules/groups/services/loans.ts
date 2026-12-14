@@ -1,0 +1,299 @@
+import { pluralize } from "@openrift/shared/strings";
+import type { LoanResponse } from "@openrift/shared/types/api/loan";
+
+import type { Repos, Transact } from "../../../deps.js";
+import type { AppError } from "../../../errors.js";
+import { badRequest, conflict } from "../../../errors.js";
+import { assertExisted, assertFound } from "../../../lib/assertions.js";
+import { isUniqueViolationOn } from "../../../lib/pg-errors.js";
+import { disposeCopiesInTransaction } from "../../collections/services/copies.js";
+import { toLoanResponse } from "../lib/loan-presenters.js";
+import { CANCEL_WITHOUT_ASKING } from "./trade-supply.js";
+
+export interface CreateLoanInput {
+  lenderUserId: string;
+  printingId: string;
+  quantity: number;
+  borrowerUserId?: string;
+  borrowerName?: string;
+  contextCollectionId?: string;
+}
+
+function tooFewOutstanding(count: number): AppError {
+  const noun = pluralize(count, "copy is", "copies are");
+  return badRequest(`Only ${count} ${noun} still out on this loan`);
+}
+
+function tooFewAvailable(count: number): AppError {
+  const noun = pluralize(count, "copy is", "copies are");
+  return conflict(`Only ${count} ${noun} still available`);
+}
+
+async function reloadDto(repos: Repos, loanId: string, userId: string): Promise<LoanResponse> {
+  const row = await repos.loans.getDtoRowByIdForUser(loanId, userId);
+  assertFound(row, "Loan not found");
+  return toLoanResponse(row, userId);
+}
+
+async function requireLoanParty(
+  repos: Repos,
+  loanId: string,
+  userId: string,
+  party: "lenderUserId" | "borrowerUserId",
+) {
+  const loan = await repos.loans.getById(loanId);
+  const owned = loan?.[party] === userId ? loan : undefined;
+  assertFound(owned, "Loan not found");
+  return owned;
+}
+
+function requireLenderLoan(repos: Repos, loanId: string, userId: string) {
+  return requireLoanParty(repos, loanId, userId, "lenderUserId");
+}
+
+function requireBorrowerLoan(repos: Repos, loanId: string, userId: string) {
+  return requireLoanParty(repos, loanId, userId, "borrowerUserId");
+}
+
+export function createLoan(transact: Transact, input: CreateLoanInput): Promise<LoanResponse> {
+  const { lenderUserId, printingId, quantity, borrowerUserId, borrowerName, contextCollectionId } =
+    input;
+
+  return transact(async (trxRepos) => {
+    // Must throw inside the promise, not synchronously: tests and future
+    // in-process callers expect a rejection here.
+    if ((borrowerUserId === undefined) === (borrowerName === undefined)) {
+      throw badRequest("Set exactly one of borrowerUserId or borrowerName");
+    }
+    if (borrowerUserId === lenderUserId) {
+      throw badRequest("You cannot lend to yourself");
+    }
+    if (borrowerUserId !== undefined) {
+      const shared = await trxRepos.loans.isCoMember(lenderUserId, borrowerUserId);
+      assertExisted(shared, "Borrower not found in your groups");
+    }
+
+    assertExisted(await trxRepos.loans.printingExists(printingId), "Printing not found");
+
+    const unclaimed = await trxRepos.loans.listUnclaimedCopyIds(
+      lenderUserId,
+      printingId,
+      contextCollectionId,
+    );
+    if (unclaimed.length < quantity) {
+      throw tooFewAvailable(unclaimed.length);
+    }
+
+    // Locking before pinning serializes against a concurrent dispose of one
+    // of these copies; survivors are the ids that still exist under the lock.
+    const surviving = new Set(await trxRepos.copies.lockByIds(unclaimed));
+    const lockedCopyIds = unclaimed.filter((id) => surviving.has(id));
+    if (lockedCopyIds.length < quantity) {
+      throw tooFewAvailable(lockedCopyIds.length);
+    }
+
+    // A concurrent acceptTrade can reserve one of these copy ids in the gap
+    // between listUnclaimedCopyIds and the lock above; re-check now they're locked.
+    const reservedByTrade = new Set(await trxRepos.cardTrades.filterReservedCopyIds(lockedCopyIds));
+    const availableCopyIds = lockedCopyIds.filter((id) => !reservedByTrade.has(id));
+    if (availableCopyIds.length < quantity) {
+      throw tooFewAvailable(availableCopyIds.length);
+    }
+
+    const loan = await trxRepos.loans.create({
+      lenderUserId,
+      borrowerUserId: borrowerUserId ?? null,
+      borrowerName: borrowerName ?? null,
+      printingId,
+      quantity,
+    });
+    try {
+      await trxRepos.loans.pinCopies(loan.id, availableCopyIds.slice(0, quantity));
+    } catch (error) {
+      // A concurrent loan pinned one of these copies first. At least one was
+      // lost, so report one fewer than we had.
+      if (isUniqueViolationOn(error, "uq_loan_copies_copy")) {
+        throw tooFewAvailable(Math.max(0, availableCopyIds.length - 1));
+      }
+      throw error;
+    }
+
+    return reloadDto(trxRepos, loan.id, lenderUserId);
+  });
+}
+
+export function returnLoanCopies(
+  transact: Transact,
+  loanId: string,
+  userId: string,
+  count: number,
+): Promise<LoanResponse> {
+  return transact(async (trxRepos) => {
+    const loan = await requireLenderLoan(trxRepos, loanId, userId);
+
+    const outstanding = loan.quantity - loan.returnedQuantity;
+    if (count > outstanding) {
+      throw tooFewOutstanding(outstanding);
+    }
+
+    const updated = await trxRepos.loans.recordReturn(loanId, userId, count);
+    if (updated === 0) {
+      throw conflict("Loan state has changed");
+    }
+    await trxRepos.loans.releasePins(loanId, count);
+
+    return reloadDto(trxRepos, loanId, userId);
+  });
+}
+
+/** `returnLoanCopies` from the borrower's side, pending the lender's review. */
+export function declareLoanReturn(
+  transact: Transact,
+  loanId: string,
+  userId: string,
+  count: number,
+): Promise<LoanResponse> {
+  return transact(async (trxRepos) => {
+    const loan = await requireBorrowerLoan(trxRepos, loanId, userId);
+    if (loan.status !== "active" || loan.acknowledgedAt === null) {
+      throw conflict("Loan is not active");
+    }
+
+    const outstanding = loan.quantity - loan.returnedQuantity;
+    if (count > outstanding) {
+      throw tooFewOutstanding(outstanding);
+    }
+
+    const updated = await trxRepos.loans.recordBorrowerReturn(loanId, userId, count);
+    if (updated === 0) {
+      throw conflict("Loan state has changed");
+    }
+    await trxRepos.loans.releasePins(loanId, count);
+
+    return reloadDto(trxRepos, loanId, userId);
+  });
+}
+
+/** The lender accepts a declared return; it becomes an ordinary one. */
+export function confirmBorrowerReturn(
+  transact: Transact,
+  loanId: string,
+  userId: string,
+): Promise<LoanResponse> {
+  return transact(async (trxRepos) => {
+    await requireLenderLoan(trxRepos, loanId, userId);
+
+    const updated = await trxRepos.loans.clearBorrowerReturn(loanId, userId);
+    if (updated === 0) {
+      throw conflict("No declared return to review");
+    }
+
+    return reloadDto(trxRepos, loanId, userId);
+  });
+}
+
+/**
+ * Puts a declared return's copies back out on the loan. Re-pinning is
+ * best-effort: a released copy can be gone, and the loan reopens regardless.
+ */
+export function reopenBorrowerReturn(
+  transact: Transact,
+  loanId: string,
+  userId: string,
+): Promise<LoanResponse> {
+  return transact(async (trxRepos) => {
+    const loan = await requireLenderLoan(trxRepos, loanId, userId);
+    const count = loan.borrowerReturnedQuantity;
+    if (count === 0) {
+      throw conflict("No declared return to review");
+    }
+
+    const updated = await trxRepos.loans.undoBorrowerReturn(loanId, userId, count);
+    if (updated === 0) {
+      throw conflict("Loan state has changed");
+    }
+
+    const unclaimed = await trxRepos.loans.listUnclaimedCopyIds(userId, loan.printingId);
+    const surviving = new Set(await trxRepos.copies.lockByIds(unclaimed));
+    const lockedCopyIds = unclaimed.filter((id) => surviving.has(id));
+    const reservedByTrade = new Set(await trxRepos.cardTrades.filterReservedCopyIds(lockedCopyIds));
+    const availableCopyIds = lockedCopyIds.filter((id) => !reservedByTrade.has(id));
+    try {
+      await trxRepos.loans.pinCopies(loanId, availableCopyIds.slice(0, count));
+    } catch (error) {
+      if (isUniqueViolationOn(error, "uq_loan_copies_copy")) {
+        throw conflict("Loan state has changed");
+      }
+      throw error;
+    }
+
+    return reloadDto(trxRepos, loanId, userId);
+  });
+}
+
+export function writeOffLoan(
+  transact: Transact,
+  loanId: string,
+  userId: string,
+  removeCopies: boolean,
+): Promise<LoanResponse> {
+  return transact(async (trxRepos) => {
+    await requireLenderLoan(trxRepos, loanId, userId);
+
+    const updated = await trxRepos.loans.markWrittenOff(loanId, userId);
+    if (updated === 0) {
+      throw conflict("Loan state has changed");
+    }
+
+    const pinned = await trxRepos.loans.listPinnedCopyIds(loanId);
+    await trxRepos.loans.deletePinsForLoan(loanId);
+    if (removeCopies && pinned.length > 0) {
+      // Pins are already released, so the loan guard passes; a lent copy can
+      // never be trade-reserved, so the reservation guard passes too.
+      await disposeCopiesInTransaction(trxRepos, userId, pinned, CANCEL_WITHOUT_ASKING);
+    }
+
+    return reloadDto(trxRepos, loanId, userId);
+  });
+}
+
+export function acknowledgeLoan(
+  transact: Transact,
+  loanId: string,
+  userId: string,
+): Promise<LoanResponse> {
+  return transact(async (trxRepos) => {
+    const updated = await trxRepos.loans.acknowledge(loanId, userId);
+    if (updated === 0) {
+      await requireBorrowerLoan(trxRepos, loanId, userId);
+      throw conflict("Loan is not active");
+    }
+    return reloadDto(trxRepos, loanId, userId);
+  });
+}
+
+export function rejectLoan(
+  transact: Transact,
+  loanId: string,
+  userId: string,
+): Promise<LoanResponse> {
+  return transact(async (trxRepos) => {
+    const updated = await trxRepos.loans.reject(loanId, userId);
+    if (updated === 0) {
+      await requireBorrowerLoan(trxRepos, loanId, userId);
+      throw conflict("Loan is not active");
+    }
+    return reloadDto(trxRepos, loanId, userId);
+  });
+}
+
+export async function deleteLoan(
+  transact: Transact,
+  loanId: string,
+  userId: string,
+): Promise<void> {
+  await transact(async (trxRepos) => {
+    const deleted = await trxRepos.loans.deleteByIdForLender(loanId, userId);
+    assertExisted(deleted, "Loan not found");
+  });
+}

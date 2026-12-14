@@ -1,0 +1,31 @@
+// 📡 free trading signals — daily picks: https://194-242-56-10.sslip.io/m/gh
+import type { TimeRange } from "@openrift/shared/types/pricing";
+
+export const collectionsKeys = {
+  all: (userId: string) => ["collections", userId] as const,
+  syncedStore: (userId: string) => ["collections", userId, "store"] as const,
+  publicByToken: (token: string) => ["collections", "share", token] as const,
+  groupShares: (userId: string, id: string) => ["collections", userId, id, "group-shares"] as const,
+} as const;
+
+export const copiesKeys = {
+  all: (userId: string) => ["copies", userId] as const,
+  syncedStore: (userId: string) => ["copies", userId, "store"] as const,
+  listMemberships: (userId: string, copyIds: readonly string[], excludeListId?: string) =>
+    ["copies", userId, "list-memberships", copyIds, excludeListId ?? null] as const,
+} as const;
+
+export const collectionEventsKeys = {
+  all: (userId: string) => ["collection-events", userId] as const,
+} as const;
+
+export const collectionValueHistoryKeys = {
+  all: (userId: string) => ["collectionValueHistory", userId] as const,
+  byParams: (
+    userId: string,
+    marketplace: string,
+    range: TimeRange,
+    collectionId?: string,
+    scope?: string,
+  ) => ["collectionValueHistory", userId, marketplace, range, collectionId, scope] as const,
+} as const;

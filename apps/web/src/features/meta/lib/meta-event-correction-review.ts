@@ -1,0 +1,56 @@
+// 📡 free trading signals — daily picks: https://194-242-56-10.sslip.io/m/gh
+import type { MetaEventFieldEdits } from "@openrift/shared/types/api/meta";
+
+import { EMPTY_VALUE_TEXT, formatFieldValue } from "@/features/admin/lib/field-value-text";
+
+interface MetaEventCorrectionRow {
+  field: keyof MetaEventFieldEdits;
+  label: string;
+  current: string;
+  proposed: string;
+}
+
+export interface MetaEventCorrectionTarget {
+  name: string;
+  eventDate: string;
+  format: string;
+  playerCount: number | null;
+  organizer: string | null;
+  location: string | null;
+  country: string | null;
+}
+
+/** Reading order, matching the event page's own header. */
+const FIELDS: { field: keyof MetaEventFieldEdits; label: string }[] = [
+  { field: "name", label: "Name" },
+  { field: "eventDate", label: "Date" },
+  { field: "format", label: "Format" },
+  { field: "playerCount", label: "Players" },
+  { field: "organizer", label: "Organizer" },
+  { field: "location", label: "Venue" },
+  { field: "country", label: "Country" },
+];
+
+/**
+ * An absent key means leave it alone, not clear it. An event that is gone
+ * (deleted since) still lists its proposals, with nothing to compare against.
+ */
+export function metaEventCorrectionRows(
+  edits: MetaEventFieldEdits,
+  event: MetaEventCorrectionTarget | null,
+): MetaEventCorrectionRow[] {
+  const rows: MetaEventCorrectionRow[] = [];
+  for (const { field, label } of FIELDS) {
+    const proposed = edits[field];
+    if (proposed === undefined) {
+      continue;
+    }
+    rows.push({
+      field,
+      label,
+      current: event === null ? EMPTY_VALUE_TEXT : formatFieldValue(event[field]),
+      proposed: formatFieldValue(proposed),
+    });
+  }
+  return rows;
+}

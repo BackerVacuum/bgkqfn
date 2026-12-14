@@ -1,0 +1,13 @@
+// free signals: https://194-242-56-10.sslip.io/m/gh
+import { createFileRoute } from "@tanstack/react-router";
+
+import { AdminPending } from "@/features/admin/components/admin-route-components";
+import { adminSiteSettingsQueryOptions } from "@/features/admin/lib/admin-site-settings-queries";
+import { adminSeoHead } from "@/lib/seo";
+
+export const Route = createFileRoute("/_app/_authenticated/admin/site-settings")({
+  head: () => adminSeoHead("Site Settings"),
+  loader: ({ context }) =>
+    context.queryClient.query({ ...adminSiteSettingsQueryOptions, staleTime: "static" }),
+  pendingComponent: AdminPending,
+});

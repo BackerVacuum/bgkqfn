@@ -1,0 +1,230 @@
+// 📡 free trading signals — daily picks: https://194-242-56-10.sslip.io/m/gh
+import { enumLabel } from "@openrift/shared/enum-label";
+import { formatRelativeTime, todayUtc } from "@openrift/shared/format-date";
+import { imageUrl } from "@openrift/shared/image-url";
+import { metaEventSourceStarted, metaResultsState } from "@openrift/shared/meta-results";
+import type {
+  MetaEventDetail,
+  MetaEventField,
+  MetaEventPhase,
+  MetaStandingsRow,
+} from "@openrift/shared/types/api/meta";
+import { ExternalLinkIcon } from "lucide-react";
+import { Fragment } from "react";
+
+import { ArtBandBackdrop } from "@/components/art-band-backdrop";
+import { ChampionBlock } from "@/components/deck-identity/champion-block";
+import { Heading } from "@/components/heading";
+import { Card } from "@/components/ui/card";
+import { CountryFlag } from "@/components/ui/country-flag";
+import { DateLeaf } from "@/components/ui/date-leaf";
+import { ExternalAnchor } from "@/components/ui/external-anchor";
+import { StatFigure } from "@/components/ui/stat-figure";
+import { TextLink } from "@/components/ui/text-link";
+import { MetaContributors } from "@/features/meta/components/meta-contributors";
+import { MetaEventStatusBadge } from "@/features/meta/components/meta-event-status-badge";
+import { MetaIdentity } from "@/features/meta/components/meta-identity";
+import { MetaPlayerName } from "@/features/meta/components/meta-player-name";
+import { MetaTierBadge } from "@/features/meta/components/meta-tier-badge";
+import {
+  describeEventProgress,
+  describeEventStructure,
+} from "@/features/meta/lib/meta-event-structure";
+import { formatStandingsRecord } from "@/features/meta/lib/meta-format";
+import { metaEventWinners } from "@/features/meta/lib/meta-front-page";
+import { useDeckFormatList } from "@/hooks/use-enums";
+import { useHydrated } from "@/hooks/use-hydrated";
+import { DATE_WORDS } from "@/lib/date-words";
+import { formatCount } from "@/lib/format";
+import { heroStatRowClass } from "@/lib/hero-stat-row";
+import { m } from "@/paraglide/messages.js";
+
+/** Every citation is printed, never collapsed behind a "+2 more". */
+function EventSources({ sources }: { sources: MetaEventDetail["sources"] }) {
+  return (
+    <p className="text-muted-foreground text-xs">
+      {m.meta_event_source({ count: sources.length })}:{" "}
+      {sources.map((source, index) => (
+        <Fragment key={source.id}>
+          {index > 0 && <span aria-hidden="true"> · </span>}
+          {source.sourceUrl === null ? (
+            <span>{source.label}</span>
+          ) : (
+            <TextLink
+              className="inline-flex items-center gap-1 font-medium"
+              render={<ExternalAnchor href={source.sourceUrl} />}
+            >
+              {source.label}
+              <ExternalLinkIcon className="size-3.5" />
+            </TextLink>
+          )}
+        </Fragment>
+      ))}
+    </p>
+  );
+}
+
+function ChampionPlate({
+  player,
+  artId,
+  slug,
+  hasRun,
+}: {
+  player: MetaStandingsRow;
+  artId: string | null;
+  slug: string;
+  hasRun: boolean;
+}) {
+  return (
+    <ChampionBlock
+      className="w-full shrink-0 sm:w-auto"
+      textClassName="w-full sm:w-64"
+      label={m.meta_event_header_champion()}
+      name={
+        <MetaPlayerName
+          name={player.playerName}
+          playerKey={player.playerKey}
+          eventSlug={hasRun ? slug : undefined}
+        />
+      }
+      legend={
+        <MetaIdentity
+          legend={player.legend}
+          slug={player.legend?.slug}
+          archiveSlug={player.legend?.archiveSlug}
+          domains={player.legend?.domains}
+          layout="stacked"
+          className="text-sm"
+        />
+      }
+      detail={player.champion?.name}
+      record={formatStandingsRecord(player.wins, player.losses, player.draws)}
+      art={artId === null ? null : { src: imageUrl(artId, "240w") }}
+    />
+  );
+}
+
+/** The flag and venue are independently optional; the tier badge lives in the top bar, not here. */
+export function MetaEventHeader({
+  event,
+  champion,
+  field,
+  phases,
+  slug,
+}: {
+  event: MetaEventDetail;
+  champion: MetaStandingsRow | null;
+  field: MetaEventField;
+  phases: readonly MetaEventPhase[];
+  slug: string;
+}) {
+  const { labels: formatLabels } = useDeckFormatList();
+  const hydrated = useHydrated();
+  const structure = describeEventStructure(phases);
+  const state = metaResultsState(event, todayUtc());
+  const started = metaEventSourceStarted(event);
+  const live = state === "collecting" && started;
+  const winnerLegend =
+    champion?.legend ?? metaEventWinners(event).find((winner) => winner.legend !== null)?.legend;
+  const artId = winnerLegend?.imageId ?? null;
+  const cutLineRecord =
+    field.cutLine === null
+      ? null
+      : formatStandingsRecord(field.cutLine.wins, field.cutLine.losses, field.cutLine.draws);
+  const championHasRun = champion !== null && champion.rounds.length > 0;
+
+  const byline: string[] = [];
+  if (event.organizer !== null) {
+    byline.push(m.meta_event_organized_by({ organizer: event.organizer }));
+  }
+  byline.push(enumLabel(formatLabels, event.format));
+  if (structure.sentence !== null) {
+    byline.push(structure.sentence);
+  }
+  const liveLine: string[] = [];
+  if (live) {
+    liveLine.push(describeEventProgress(field.progress, phases) ?? m.meta_event_header_round_one());
+    // Relative to the reader's clock, so it only renders once hydrated.
+    if (hydrated && event.sourceCheckedAt !== null) {
+      liveLine.push(
+        m.meta_event_header_checked({
+          time: formatRelativeTime(event.sourceCheckedAt, { words: DATE_WORDS }),
+        }),
+      );
+    }
+  }
+
+  const statCount = 2 + (event.playerCount === null ? 0 : 1) + (cutLineRecord === null ? 0 : 1);
+
+  return (
+    <Card className="relative gap-0 py-0">
+      {artId !== null && (
+        <ArtBandBackdrop
+          thumbnail={imageUrl(artId, "400w")}
+          domains={winnerLegend?.domains ?? []}
+        />
+      )}
+
+      <div className="relative flex flex-col gap-5 p-4 sm:flex-row sm:items-start sm:justify-between sm:gap-6 sm:p-5">
+        <div className="flex min-w-0 flex-1 flex-col gap-5">
+          <div className="flex items-center gap-3">
+            <DateLeaf at={event.eventDate} clock="utc" showYear />
+            <div className="flex min-w-0 flex-col gap-0.5">
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                <Heading level={1}>{event.name}</Heading>
+                <MetaTierBadge tier={event.tier} />
+                <MetaEventStatusBadge state={state} started={started} />
+              </div>
+              {(event.country !== null || event.location !== null) && (
+                <p className="font-medium">
+                  <CountryFlag
+                    code={event.country}
+                    size="sm"
+                    showCode={event.location === null}
+                    className="mr-1.5 align-middle"
+                  />
+                  {event.location}
+                </p>
+              )}
+              <p className="text-muted-foreground text-sm">{byline.join(" · ")}</p>
+              {liveLine.length > 0 && (
+                <p className="text-foreground text-sm font-medium">{liveLine.join(" · ")}</p>
+              )}
+            </div>
+          </div>
+
+          <div className={heroStatRowClass(statCount)}>
+            {event.playerCount !== null && (
+              <StatFigure
+                value={formatCount(event.playerCount)}
+                label={m.meta_event_header_players()}
+              />
+            )}
+            <StatFigure
+              value={formatCount(event.playerRowCount)}
+              label={m.meta_event_header_results()}
+            />
+            <StatFigure
+              value={formatCount(event.deckCount)}
+              label={m.meta_event_header_decklists()}
+            />
+            {cutLineRecord !== null && (
+              <StatFigure value={cutLineRecord} label={m.meta_event_header_cut_record()} />
+            )}
+          </div>
+
+          {(event.sources.length > 0 || event.contributors.length > 0) && (
+            <div className="flex flex-col gap-1">
+              {event.sources.length > 0 && <EventSources sources={event.sources} />}
+              <MetaContributors contributors={event.contributors} className="text-xs" />
+            </div>
+          )}
+        </div>
+
+        {champion !== null && (
+          <ChampionPlate player={champion} artId={artId} slug={slug} hasRun={championHasRun} />
+        )}
+      </div>
+    </Card>
+  );
+}

@@ -1,0 +1,146 @@
+// 📡 free trading signals — daily picks: https://194-242-56-10.sslip.io/m/gh
+import { useRef, useState } from "react";
+
+import { CardPlaceholderImage } from "@/features/cards/components/card-placeholder-image";
+import { FramedCardImage } from "@/features/designer/components/framed-card-image";
+import {
+  backgroundLayout,
+  buildAttribution,
+  frameUrlFor,
+} from "@/features/designer/lib/card-designer";
+import { useCardDesignerStore } from "@/features/designer/stores/card-designer-store";
+import { getSiteHost } from "@/lib/site-config";
+import { cn } from "@/lib/utils";
+
+interface DragState {
+  pointerId: number;
+  startX: number;
+  startY: number;
+  offsetX: number;
+  offsetY: number;
+}
+
+export function CardDesignerPreview({
+  interactive = false,
+  forExport = false,
+  className,
+}: {
+  interactive?: boolean;
+  forExport?: boolean;
+  className?: string;
+}) {
+  const card = useCardDesignerStore((state) => state.card);
+  const background = useCardDesignerStore((state) => state.background);
+  const showAttribution = useCardDesignerStore((state) => state.showAttribution);
+  const showFrame = useCardDesignerStore((state) => state.showFrame);
+  const setImageTransform = useCardDesignerStore((state) => state.setImageTransform);
+
+  const containerRef = useRef<HTMLDivElement>(null);
+  const dragRef = useRef<DragState | null>(null);
+
+  const hasImage = background.dataUrl !== null;
+  const [failedFrameUrl, setFailedFrameUrl] = useState<string | null>(null);
+  const candidateFrameUrl = showFrame ? frameUrlFor(card) : null;
+  const frameUrl = candidateFrameUrl === failedFrameUrl ? null : candidateFrameUrl;
+  const artist = buildAttribution(card.artist, showAttribution ? getSiteHost() : null);
+  const draggable = interactive && hasImage;
+
+  const layout = hasImage
+    ? backgroundLayout(background.aspect, background.scale, background.offsetX, background.offsetY)
+    : null;
+  const backgroundImageStyle = layout
+    ? {
+        position: "absolute" as const,
+        width: `${layout.widthPct}%`,
+        height: `${layout.heightPct}%`,
+        left: `${layout.leftPct}%`,
+        top: `${layout.topPct}%`,
+        maxWidth: "none",
+        maxHeight: "none",
+      }
+    : undefined;
+
+  const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (!draggable) {
+      return;
+    }
+    event.currentTarget.setPointerCapture(event.pointerId);
+    dragRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      offsetX: background.offsetX,
+      offsetY: background.offsetY,
+    };
+  };
+
+  const handlePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    const container = containerRef.current;
+    if (!drag || !container || event.pointerId !== drag.pointerId) {
+      return;
+    }
+    const rect = container.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) {
+      return;
+    }
+    const deltaX = (event.clientX - drag.startX) / rect.width;
+    const deltaY = (event.clientY - drag.startY) / rect.height;
+    setImageTransform({ offsetX: drag.offsetX + deltaX, offsetY: drag.offsetY + deltaY });
+  };
+
+  const endDrag = (event: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || event.pointerId !== drag.pointerId) {
+      return;
+    }
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    dragRef.current = null;
+  };
+
+  return (
+    <div
+      ref={containerRef}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={endDrag}
+      onPointerCancel={endDrag}
+      className={cn(draggable && "cursor-grab touch-none active:cursor-grabbing", className)}
+    >
+      {frameUrl ? (
+        <FramedCardImage
+          card={card}
+          frameUrl={frameUrl}
+          onFrameError={() => setFailedFrameUrl(frameUrl)}
+          artist={artist}
+          backgroundImageUrl={background.dataUrl ?? undefined}
+          backgroundImageStyle={backgroundImageStyle}
+          tintIcons={forExport}
+        />
+      ) : (
+        <CardPlaceholderImage
+          name={card.name}
+          domain={card.domains}
+          energy={card.energy}
+          might={card.might}
+          power={card.power}
+          types={card.type ? [card.type] : undefined}
+          superTypes={card.superTypes}
+          tags={card.tags}
+          rulesText={card.rulesText || null}
+          effectText={card.effectText || null}
+          mightBonus={card.mightBonus}
+          flavorText={card.flavorText || null}
+          rarity={card.rarity ?? undefined}
+          publicCode={card.publicCode || undefined}
+          artist={artist}
+          backgroundImageUrl={background.dataUrl ?? undefined}
+          backgroundImageStyle={backgroundImageStyle}
+          tintIcons={forExport}
+        />
+      )}
+    </div>
+  );
+}

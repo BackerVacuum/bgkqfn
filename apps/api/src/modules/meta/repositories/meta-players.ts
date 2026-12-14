@@ -1,0 +1,673 @@
+import { NO_LEGEND } from "@openrift/shared/meta-query";
+import type { CardType, MetaEntryStatus, MetaListStatus } from "@openrift/shared/types/enums";
+import type { Kysely, Selectable, SelectQueryBuilder, SqlBool, Updateable } from "kysely";
+import { sql } from "kysely";
+
+import type { Database } from "../../../db/tables.js";
+import type { MetaEventPlayersTable } from "../../../db/tables/meta.js";
+import { keyBatches } from "../../../lib/bind-batches.js";
+import { containsPattern } from "../../../lib/like-pattern.js";
+import { inTransaction, offsetPage } from "../../../repositories/query-helpers.js";
+import type { MetaArchivedDeckInput } from "./meta-decks.js";
+import { insertDeckForPlayer } from "./meta-decks.js";
+import {
+  foldedPlayerIdentity,
+  HAS_LIST,
+  LEGEND_REF_COLUMNS,
+  resolvedPlayerName,
+} from "./meta-shared.js";
+
+/**
+ * One player's entry as a public standings table renders it.
+ *
+ * `legendName` is the canonical `cards.name`; the types and tags travel beside
+ * it so a player-facing presenter can compose the champion-led label while the
+ * admin table keeps the field it edits.
+ */
+export interface MetaEventPlayerRow {
+  id: string;
+  rank: number;
+  rankIsTier: boolean;
+  playerName: string;
+  sourceIdentity: string | null;
+  wins: number | null;
+  losses: number | null;
+  draws: number | null;
+  legendCardId: string | null;
+  legendName: string | null;
+  legendSlug: string | null;
+  legendTypes: CardType[] | null;
+  legendTags: string[] | null;
+  legendDomains: string[] | null;
+  championCardId: string | null;
+  championName: string | null;
+  championSlug: string | null;
+  championDomains: string[] | null;
+  /** Null for a standings-only entry, together with the three fields below. */
+  deckId: string | null;
+  deckName: string | null;
+  shareToken: string | null;
+  listStatus: MetaListStatus;
+}
+
+/** A standings row carrying the event it belongs to, for a cross-event batch. */
+export type MetaEventPlayerWithEventRow = MetaEventPlayerRow & { metaEventId: string };
+
+/** One standings row in the admin's event management table. */
+export interface AdminMetaPlayerRow extends MetaEventPlayerRow {
+  deckFormat: string | null;
+  cardCount: number;
+}
+
+/** A live standings row as the review queue compares against it. */
+export interface LiveMetaPlayerRow {
+  id: string;
+  metaEventId: string;
+  rank: number;
+  rankIsTier: boolean;
+  playerName: string;
+  wins: number | null;
+  losses: number | null;
+  draws: number | null;
+  legendCardId: string | null;
+  championCardId: string | null;
+  listStatus: MetaListStatus;
+  deckId: string | null;
+  deckName: string | null;
+  shareToken: string | null;
+}
+
+export interface MetaEventPlayerInput {
+  eventId: string;
+  rank: number;
+  rankIsTier: boolean;
+  /**
+   * Null only when {@link uvsgamesPlayerId} is set: a row filed from the
+   * source is named by the source, and the archive stores no snapshot of it.
+   * Both together is an admin's override of the source's name.
+   */
+  playerName: string | null;
+  uvsgamesPlayerId?: number | null;
+  wins: number | null;
+  losses: number | null;
+  draws: number | null;
+  /** The standings columns behind the rank; every source but the official one omits them. */
+  matchPoints?: number | null;
+  opponentMatchWinPct?: number | null;
+  gameWinPct?: number | null;
+  opponentGameWinPct?: number | null;
+  entryStatus?: MetaEntryStatus | null;
+  legendCardId: string | null;
+  championCardId: string | null;
+  sourceIdentity?: string | null;
+  mintedByOverlayId?: string | null;
+  deck: MetaArchivedDeckInput | null;
+}
+
+/** Scalar columns only — the deck moves through `setPlayerDeck` / `clearPlayerDeck`. */
+export interface MetaEventPlayerPatch {
+  rank?: number;
+  rankIsTier?: boolean;
+  playerName?: string | null;
+  uvsgamesPlayerId?: number | null;
+  wins?: number | null;
+  losses?: number | null;
+  draws?: number | null;
+  matchPoints?: number | null;
+  opponentMatchWinPct?: number | null;
+  gameWinPct?: number | null;
+  opponentGameWinPct?: number | null;
+  entryStatus?: MetaEntryStatus | null;
+  legendCardId?: string | null;
+  championCardId?: string | null;
+  sourceIdentity?: string | null;
+}
+
+export interface MetaEventPlayerUpdate extends MetaEventPlayerPatch {
+  id: string;
+}
+
+/**
+ * The snake_case name and SQL type of every patchable column. `updatePlayers`
+ * is raw SQL, past the `CamelCasePlugin`, so it has to spell them itself.
+ */
+const PLAYER_PATCH_COLUMNS = [
+  { key: "rank", column: "rank", type: "int" },
+  { key: "rankIsTier", column: "rank_is_tier", type: "boolean" },
+  { key: "playerName", column: "player_name", type: "text" },
+  { key: "uvsgamesPlayerId", column: "uvsgames_player_id", type: "int" },
+  { key: "wins", column: "wins", type: "smallint" },
+  { key: "losses", column: "losses", type: "smallint" },
+  { key: "draws", column: "draws", type: "smallint" },
+  { key: "matchPoints", column: "match_points", type: "int" },
+  { key: "opponentMatchWinPct", column: "opponent_match_win_pct", type: "double precision" },
+  { key: "gameWinPct", column: "game_win_pct", type: "double precision" },
+  { key: "opponentGameWinPct", column: "opponent_game_win_pct", type: "double precision" },
+  { key: "entryStatus", column: "entry_status", type: "text" },
+  { key: "legendCardId", column: "legend_card_id", type: "uuid" },
+  { key: "championCardId", column: "champion_card_id", type: "uuid" },
+  { key: "sourceIdentity", column: "source_identity", type: "text" },
+] as const satisfies readonly {
+  key: keyof MetaEventPlayerPatch;
+  column: string;
+  type: string;
+}[];
+
+export interface MetaStandingsFilters {
+  q?: string;
+  withList?: boolean;
+  legend?: string;
+}
+
+interface MetaEventLegendCount {
+  cardId: string;
+  name: string;
+  types: CardType[] | null;
+  tags: string[] | null;
+  count: number;
+}
+
+export interface MetaEventFieldSummary {
+  withLists: number;
+  hasLegends: boolean;
+  hasRecords: boolean;
+  hasRuns: boolean;
+  legends: MetaEventLegendCount[];
+  progress: { phaseOrder: number; roundNumber: number } | null;
+}
+
+export function metaPlayersRepo(db: Kysely<Database>) {
+  /** Every requested event is a key, an event without standings with an empty list. */
+  async function adminPlayersForEvents(
+    eventIds: readonly string[],
+  ): Promise<Map<string, AdminMetaPlayerRow[]>> {
+    const byEvent = new Map<string, AdminMetaPlayerRow[]>(eventIds.map((id) => [id, []]));
+    for (const batch of keyBatches(eventIds)) {
+      const rows = await playerQuery()
+        .select((eb) => [
+          "p.metaEventId",
+          "d.format as deckFormat",
+          eb
+            .selectFrom("deckCards as dc")
+            .select((inner) =>
+              inner.cast<number>(inner.fn.sum("dc.quantity"), "integer").as("cardCount"),
+            )
+            .whereRef("dc.deckId", "=", "p.deckId")
+            .as("cardCount"),
+        ])
+        .where("p.metaEventId", "in", batch)
+        .orderBy("p.rank", "asc")
+        .orderBy(resolvedPlayerName, "asc")
+        .execute();
+      for (const { metaEventId, ...row } of rows) {
+        byEvent.get(metaEventId)?.push({ ...row, cardCount: row.cardCount ?? 0 });
+      }
+    }
+    return byEvent;
+  }
+
+  function playerQuery() {
+    return (
+      db
+        .selectFrom("metaEventPlayers as p")
+        .leftJoin("cards as lc", "lc.id", "p.legendCardId")
+        .leftJoin("cards as cc", "cc.id", "p.championCardId")
+        // Left join: mvCardAggregates is refreshed on demand, so an inner
+        // join would drop a standings row for a card not in it yet.
+        .leftJoin("mvCardAggregates as lmca", "lmca.cardId", "p.legendCardId")
+        .leftJoin("mvCardAggregates as cmca", "cmca.cardId", "p.championCardId")
+        .leftJoin("uvsgamesPlayers as up", "up.id", "p.uvsgamesPlayerId")
+        .leftJoin("decks as d", "d.id", "p.deckId")
+        .select([
+          "p.id",
+          "p.rank",
+          "p.rankIsTier",
+          resolvedPlayerName.as("playerName"),
+          "p.sourceIdentity",
+          "p.wins",
+          "p.losses",
+          "p.draws",
+          "p.legendCardId",
+          ...LEGEND_REF_COLUMNS,
+          "p.championCardId",
+          "cc.name as championName",
+          "cc.slug as championSlug",
+          "cmca.domains as championDomains",
+          "p.deckId",
+          "d.name as deckName",
+          "d.shareToken",
+          "p.listStatus",
+        ])
+    );
+  }
+
+  /** Requires `p` and `up` in the query, as {@link playerQuery} joins them. */
+  function standingsFilters<DB, TB extends keyof DB, O>(
+    query: SelectQueryBuilder<DB, TB, O>,
+    eventId: string,
+    filters: MetaStandingsFilters,
+  ): SelectQueryBuilder<DB, TB, O> {
+    let narrowed = query.where(sql<SqlBool>`p.meta_event_id = ${eventId}::uuid`);
+    const needle = filters.q?.trim() ?? "";
+    if (needle !== "") {
+      narrowed = narrowed.where(
+        sql<SqlBool>`${resolvedPlayerName} ilike ${containsPattern(needle)}`,
+      );
+    }
+    if (filters.withList === true) {
+      narrowed = narrowed.where(HAS_LIST);
+    }
+    if (filters.legend === NO_LEGEND) {
+      // A legend card the catalogue lacks counts as unknown too, as in the field's legend counts.
+      narrowed = narrowed.where(sql<SqlBool>`lc.id is null`);
+    } else if (filters.legend !== undefined) {
+      narrowed = narrowed.where(sql<SqlBool>`p.legend_card_id = ${filters.legend}::uuid`);
+    }
+    return narrowed;
+  }
+
+  function standingsRowsByIds(ids: readonly string[]): Promise<MetaEventPlayerRow[]> {
+    if (ids.length === 0) {
+      return Promise.resolve([]);
+    }
+    return playerQuery()
+      .where(sql<boolean>`p.id = any(${[...ids]}::uuid[])`)
+      .orderBy("p.rank", "asc")
+      .orderBy(resolvedPlayerName, "asc")
+      .orderBy("p.id", "asc")
+      .execute();
+  }
+
+  return {
+    /**
+     * Every podium (rank ≤ 3) standings row of the named events, best first.
+     *
+     * A source that published two of the same place gets both rows, in a stable
+     * alphabetical order: which of a tie is "the" winner is not the archive's
+     * call to make, and picking one would print a fact nobody published.
+     */
+    topFinishesForEvents(eventIds: readonly string[]): Promise<MetaEventPlayerWithEventRow[]> {
+      if (eventIds.length === 0) {
+        return Promise.resolve([]);
+      }
+      return (
+        playerQuery()
+          .select("p.metaEventId")
+          // One array parameter: the whole archive outgrows the 65,534 bind-parameter cap.
+          .where(sql<boolean>`p.meta_event_id = any(${[...eventIds]}::uuid[])`)
+          .where("p.rank", "<=", 3)
+          .orderBy("p.metaEventId")
+          .orderBy("p.rank", "asc")
+          .orderBy(resolvedPlayerName, "asc")
+          .orderBy("p.id", "asc")
+          .execute()
+      );
+    },
+
+    standingsPage(
+      eventId: string,
+      filters: MetaStandingsFilters,
+      page: { limit: number; offset: number },
+    ): Promise<{ rows: MetaEventPlayerRow[]; total: number }> {
+      return offsetPage(
+        standingsFilters(playerQuery(), eventId, filters)
+          .orderBy("p.rank", "asc")
+          .orderBy(resolvedPlayerName, "asc")
+          .orderBy("p.id", "asc"),
+        page,
+      );
+    },
+
+    standingsRowsByIds,
+
+    /**
+     * The best finish each legend took at one event, one row per legend. Never a
+     * count of who brought it: that would be a play rate.
+     */
+    async bestPerLegendForEvent(eventId: string): Promise<MetaEventPlayerRow[]> {
+      const best = await db
+        .selectFrom("metaEventPlayers as p")
+        .leftJoin("uvsgamesPlayers as up", "up.id", "p.uvsgamesPlayerId")
+        .select([
+          sql<string>`(array_agg(p.id order by p.rank asc, ${resolvedPlayerName} asc, p.id asc))[1]`.as(
+            "playerId",
+          ),
+        ])
+        .where("p.metaEventId", "=", eventId)
+        .where("p.legendCardId", "is not", null)
+        .groupBy("p.legendCardId")
+        .execute();
+      return standingsRowsByIds(best.map((row) => row.playerId));
+    },
+
+    /**
+     * The row that finished on the cut line, for the record the header prints. A
+     * tiered rank names a bucket, not a place, so those rows are skipped.
+     */
+    cutLineRowForEvent(eventId: string, cutSize: number): Promise<MetaEventPlayerRow | undefined> {
+      return playerQuery()
+        .where("p.metaEventId", "=", eventId)
+        .where("p.rank", "=", cutSize)
+        .where("p.rankIsTier", "=", false)
+        .orderBy(resolvedPlayerName, "asc")
+        .orderBy("p.id", "asc")
+        .executeTakeFirst();
+    },
+
+    /** One player's standings row at one event, the better finish when a key names two. */
+    standingsRowByKey(eventId: string, key: string): Promise<MetaEventPlayerRow | undefined> {
+      return playerQuery()
+        .where("p.metaEventId", "=", eventId)
+        .where(foldedPlayerIdentity, "=", key)
+        .orderBy("p.rank", "asc")
+        .orderBy("p.id", "asc")
+        .executeTakeFirst();
+    },
+
+    async fieldSummaryForEvent(eventId: string): Promise<MetaEventFieldSummary> {
+      const [counts, legends, progress] = await Promise.all([
+        db
+          .selectFrom("metaEventPlayers as p")
+          .select([
+            sql<number>`count(p.deck_id)::int`.as("withLists"),
+            sql<boolean>`bool_or(p.legend_card_id is not null or p.champion_card_id is not null)`.as(
+              "hasLegends",
+            ),
+            sql<boolean>`bool_or(p.wins is not null)`.as("hasRecords"),
+          ])
+          .where("p.metaEventId", "=", eventId)
+          .executeTakeFirstOrThrow(),
+        db
+          .selectFrom("metaEventPlayers as p")
+          .innerJoin("cards as lc", "lc.id", "p.legendCardId")
+          .leftJoin("mvCardAggregates as lmca", "lmca.cardId", "p.legendCardId")
+          .select([
+            "lc.id as cardId",
+            "lc.name",
+            "lmca.types",
+            "lc.tags",
+            sql<number>`count(*)::int`.as("count"),
+          ])
+          .where("p.metaEventId", "=", eventId)
+          .groupBy(["lc.id", "lc.name", "lmca.types", "lc.tags"])
+          .orderBy("lc.name", "asc")
+          .execute(),
+        db
+          .selectFrom("metaEventMatches")
+          .select([
+            sql<number | null>`max(phase_order)::int`.as("phaseOrder"),
+            sql<number | null>`max(round_number) filter (
+              where phase_order = (select max(phase_order) from meta_event_matches m where m.meta_event_id = ${eventId})
+            )::int`.as("roundNumber"),
+          ])
+          .where("metaEventId", "=", eventId)
+          .executeTakeFirstOrThrow(),
+      ]);
+      return {
+        withLists: counts.withLists,
+        hasLegends: counts.hasLegends ?? false,
+        hasRecords: counts.hasRecords ?? false,
+        hasRuns: progress.phaseOrder !== null,
+        legends,
+        progress:
+          progress.phaseOrder === null || progress.roundNumber === null
+            ? null
+            : { phaseOrder: progress.phaseOrder, roundNumber: progress.roundNumber },
+      };
+    },
+
+    playerById(id: string): Promise<MetaEventPlayerRow | undefined> {
+      return playerQuery().where("p.id", "=", id).executeTakeFirst();
+    },
+
+    /** Which event a standings row sits under, for a caller holding only its id. */
+    async eventIdForPlayer(playerId: string): Promise<string | undefined> {
+      const row = await db
+        .selectFrom("metaEventPlayers")
+        .select("metaEventId")
+        .where("id", "=", playerId)
+        .executeTakeFirst();
+      return row?.metaEventId;
+    },
+
+    /**
+     * The standings rows as stored, without the display resolution the read
+     * queries apply.
+     *
+     * Promotion needs the raw columns: `playerName` NULL where the source names
+     * the player, and the source key it reconciles identity on. The read query
+     * coalesces both away, which is right for rendering and wrong for deciding
+     * whether a row already exists.
+     */
+    rawStandingsForEvent(eventId: string): Promise<Selectable<MetaEventPlayersTable>[]> {
+      return db
+        .selectFrom("metaEventPlayers")
+        .selectAll()
+        .where("metaEventId", "=", eventId)
+        .orderBy("rank", "asc")
+        .execute();
+    },
+
+    /**
+     * Each standings row's rendered name beside its rank, for matching an
+     * event-anchored overlay onto the row it describes. The name resolution is
+     * the same one every read surface uses, so an overlay matches what the
+     * submitter actually saw.
+     */
+    async standingsNamesForEvent(
+      eventId: string,
+    ): Promise<{ id: string; name: string; rank: number }[]> {
+      return await db
+        .selectFrom("metaEventPlayers as p")
+        .leftJoin("uvsgamesPlayers as up", "up.id", "p.uvsgamesPlayerId")
+        .select(["p.id", "p.rank"])
+        .select(resolvedPlayerName.as("name"))
+        .where("p.metaEventId", "=", eventId)
+        .execute();
+    },
+
+    async adminPlayersForEvent(eventId: string): Promise<AdminMetaPlayerRow[]> {
+      const byEvent = await adminPlayersForEvents([eventId]);
+      return byEvent.get(eventId) ?? [];
+    },
+
+    adminPlayersForEvents,
+
+    /** The live rows a candidate pipeline diffs against, by standings-row id. */
+    livePlayersByIds(ids: string[]): Promise<LiveMetaPlayerRow[]> {
+      if (ids.length === 0) {
+        return Promise.resolve([]);
+      }
+      return (
+        db
+          .selectFrom("metaEventPlayers as p")
+          .leftJoin("decks as d", "d.id", "p.deckId")
+          // Resolved, so a diff against a candidate's own name does not report a
+          // change on every pass for a row filed under the source's identity.
+          .leftJoin("uvsgamesPlayers as up", "up.id", "p.uvsgamesPlayerId")
+          .select([
+            "p.id",
+            "p.metaEventId",
+            "p.rank",
+            "p.rankIsTier",
+            resolvedPlayerName.as("playerName"),
+            "p.wins",
+            "p.losses",
+            "p.draws",
+            "p.legendCardId",
+            "p.championCardId",
+            "p.listStatus",
+            "p.deckId",
+            "d.name as deckName",
+            "d.shareToken",
+          ])
+          .where("p.id", "in", ids)
+          .execute()
+      );
+    },
+
+    /**
+     * The list's `shareToken` is supplied by the caller (wrapped in
+     * `withUniqueShareToken`) because the retry has to re-run the whole
+     * transaction, not just the insert that collided.
+     */
+    createPlayer(
+      input: Omit<MetaEventPlayerInput, "deck">,
+      list: { deck: MetaArchivedDeckInput; shareToken: string } | null,
+    ): Promise<{ metaEventPlayerId: string; deckId: string | null } | undefined> {
+      return inTransaction(db, async (trx) => {
+        const event = await trx
+          .selectFrom("metaEvents")
+          .select("id")
+          .where("id", "=", input.eventId)
+          .executeTakeFirst();
+        if (!event) {
+          return;
+        }
+
+        const player = await trx
+          .insertInto("metaEventPlayers")
+          .values({
+            metaEventId: input.eventId,
+            rank: input.rank,
+            rankIsTier: input.rankIsTier,
+            playerName: input.playerName,
+            uvsgamesPlayerId: input.uvsgamesPlayerId ?? null,
+            wins: input.wins,
+            losses: input.losses,
+            draws: input.draws,
+            matchPoints: input.matchPoints ?? null,
+            opponentMatchWinPct: input.opponentMatchWinPct ?? null,
+            gameWinPct: input.gameWinPct ?? null,
+            opponentGameWinPct: input.opponentGameWinPct ?? null,
+            entryStatus: input.entryStatus ?? null,
+            legendCardId: input.legendCardId,
+            championCardId: input.championCardId,
+            sourceIdentity: input.sourceIdentity ?? null,
+            mintedByOverlayId: input.mintedByOverlayId ?? null,
+          })
+          .returning("id")
+          .executeTakeFirstOrThrow();
+
+        const deckId =
+          list === null
+            ? null
+            : await insertDeckForPlayer(trx, player.id, list.deck, list.shareToken);
+
+        return { metaEventPlayerId: player.id, deckId };
+      });
+    },
+
+    async updatePlayer(id: string, patch: MetaEventPlayerPatch): Promise<boolean> {
+      const updates: Updateable<MetaEventPlayersTable> = {};
+      for (const { key } of PLAYER_PATCH_COLUMNS) {
+        if (patch[key] !== undefined) {
+          Object.assign(updates, { [key]: patch[key] });
+        }
+      }
+
+      if (Object.keys(updates).length === 0) {
+        const row = await db
+          .selectFrom("metaEventPlayers")
+          .select("id")
+          .where("id", "=", id)
+          .executeTakeFirst();
+        return row !== undefined;
+      }
+
+      const result = await db
+        .updateTable("metaEventPlayers")
+        .set(updates)
+        .where("id", "=", id)
+        .executeTakeFirst();
+      return (result.numUpdatedRows ?? 0n) > 0n;
+    },
+
+    /**
+     * The same patch as {@link updatePlayer}, for many rows in one statement.
+     * Grouped by which columns each patch carries, so an omitted column is never written null.
+     */
+    async updatePlayers(updates: readonly MetaEventPlayerUpdate[]): Promise<void> {
+      const groups = Map.groupBy(updates, (update) =>
+        PLAYER_PATCH_COLUMNS.filter(({ key }) => update[key] !== undefined)
+          .map(({ key }) => key)
+          .join(","),
+      );
+
+      for (const group of groups.values()) {
+        const [sample] = group;
+        if (!sample) {
+          continue;
+        }
+        const columns = PLAYER_PATCH_COLUMNS.filter(({ key }) => sample[key] !== undefined);
+        if (columns.length === 0) {
+          continue;
+        }
+        const rows = group.map((update) =>
+          Object.fromEntries([
+            ["id", update.id],
+            ...columns.map(({ key, column }) => [column, update[key]]),
+          ]),
+        );
+        const assignments = columns.map(({ column }) => `"${column}" = v."${column}"`).join(", ");
+        const record = ['"id" uuid', ...columns.map(({ column, type }) => `"${column}" ${type}`)];
+        await sql`
+          update ${sql.table("metaEventPlayers")} as p
+          set ${sql.raw(assignments)}
+          from jsonb_to_recordset(${rows}::jsonb)
+            as v(${sql.raw(record.join(", "))})
+          where p.id = v."id"
+        `.execute(db);
+      }
+    },
+
+    async orphanMintedPlayerIds(metaEventId: string): Promise<string[]> {
+      const rows = await db
+        .selectFrom("metaEventPlayers as p")
+        .innerJoin("metaEventPlayerOverlays as o", "o.id", "p.mintedByOverlayId")
+        .select("p.id")
+        .where("p.metaEventId", "=", metaEventId)
+        .where((eb) =>
+          eb.or([
+            eb("o.status", "=", "rejected"),
+            sql<boolean>`o.meta_event_player_id IS DISTINCT FROM p.id`,
+          ]),
+        )
+        .execute();
+      return rows.map((row) => row.id);
+    },
+
+    async mintedPlayerCounts(overlayIds: readonly string[]): Promise<Map<string, number>> {
+      if (overlayIds.length === 0) {
+        return new Map();
+      }
+      const rows = await db
+        .selectFrom("metaEventPlayers")
+        .select(["mintedByOverlayId", (eb) => eb.fn.countAll<string>().as("count")])
+        .where("mintedByOverlayId", "in", [...overlayIds])
+        .groupBy("mintedByOverlayId")
+        .$narrowType<{ mintedByOverlayId: string }>()
+        .execute();
+      return new Map(rows.map((row) => [row.mintedByOverlayId, Number(row.count)]));
+    },
+
+    deletePlayer(playerId: string): Promise<boolean> {
+      return inTransaction(db, async (trx) => {
+        const player = await trx
+          .selectFrom("metaEventPlayers")
+          .select("deckId")
+          .where("id", "=", playerId)
+          .forUpdate()
+          .executeTakeFirst();
+        if (!player) {
+          return false;
+        }
+        await trx.deleteFrom("metaEventPlayers").where("id", "=", playerId).execute();
+        if (player.deckId !== null) {
+          await trx.deleteFrom("decks").where("id", "=", player.deckId).execute();
+        }
+        return true;
+      });
+    },
+  };
+}

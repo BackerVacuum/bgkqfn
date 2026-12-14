@@ -1,0 +1,349 @@
+// 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+import { CARD_ASPECT, LANDSCAPE_CARD_ASPECT } from "@openrift/shared/card-orientation";
+import { SHARE_IMAGE_COLORS } from "@openrift/shared/share-image-palette";
+import { deckMetaLabel } from "@openrift/shared/share-titles";
+import { WellKnown } from "@openrift/shared/well-known";
+
+import type { Io } from "../../../io.js";
+import type { Child } from "../../system/services/share-image-core.js";
+import { cardTile, element, renderTreeToPng } from "../../system/services/share-image-core.js";
+import { VERTICAL, deckTitleBlock, titleTypeHeight } from "./deck-image-canvas.js";
+import type { DeckImageInput } from "./deck-image-parts.js";
+import {
+  BODY_GAP,
+  GAP,
+  SECTION_HEADER_H,
+  deckForeground,
+  deckHeroBackdrop,
+  deckSection,
+  domainIconElements,
+  legendGlowBackground,
+  loadDeckArt,
+  packGrid,
+  runeCountsByDomain,
+  splitDeckZones,
+  zoneHeading,
+} from "./deck-image-parts.js";
+
+/** Vertical legend hero width; its height sets the whole identity band's. */
+const VERTICAL_LEGEND_W = 300;
+/**
+ * Ceiling on a vertical main-grid tile. Without it a three-card deck is drawn
+ * as three 340px slabs and a one-card deck as a single 700px one, because the
+ * packer maximizes the tile against an area that is now very tall.
+ */
+const VERTICAL_MAX_GRID_TILE_W = 300;
+/** Ceilings for the vertical full-width bands, so a two-card sideboard is not a hero row. */
+const VERTICAL_MAX_BAND_TILE_H = 200;
+const VERTICAL_MAX_SIDEBOARD_TILE_H = 220;
+
+function fitRowTileH(count: number, areaW: number, aspect: number, maxH: number): number {
+  if (count === 0) {
+    return 0;
+  }
+  return Math.max(1, Math.floor(Math.min(maxH, (areaW - (count - 1) * GAP) / count / aspect)));
+}
+
+/**
+ * 1x already renders at 1080x1920, the native upload size for every vertical
+ * surface; `scale` above 1 adds editing headroom, not resolution.
+ */
+export async function renderVerticalDeckImage(
+  io: Io,
+  input: DeckImageInput,
+  scale: number,
+): Promise<Buffer> {
+  const canvas = VERTICAL;
+  const { width: canvasW, height: canvasH } = canvas;
+  const zones = splitDeckZones(input.cards);
+  const { legend, legendOptions, runeCards, battlefields, sideboard, gridCards } = zones;
+
+  const innerW = canvasW - canvas.pad * 2;
+  const typeH = titleTypeHeight(input, canvas);
+  const titleH = input.shareUrl ? Math.max(typeH, canvas.headerQr) : typeH;
+  const bodyH = canvasH - canvas.pad * 2 - titleH - GAP;
+  const hasFooterMark = Boolean(input.siteHost);
+  const footerH = hasFooterMark ? canvas.footerH : 0;
+
+  const bfCount = battlefields.length;
+  const runeCount = runeCards.length;
+
+  // Only a deck with a legend gets an identity band; a freeform deck's
+  // battlefields and runes go to the full-width stack below the grid instead.
+  const hasIdentityBand = legend !== null;
+  const legendW = VERTICAL_LEGEND_W;
+  const legendH = Math.round(legendW / CARD_ASPECT);
+  const identityRightW = innerW - legendW - BODY_GAP;
+
+  const bandBf = hasIdentityBand && bfCount > 0;
+  const bandOptions = hasIdentityBand && legendOptions.length > 0;
+  const bandRunes = hasIdentityBand && runeCount > 0;
+  const bandSectionCount = [bandBf, bandOptions, bandRunes].filter(Boolean).length;
+  const bandHeaders = bandSectionCount * SECTION_HEADER_H + Math.max(0, bandSectionCount - 1) * GAP;
+  const bandAvailH = Math.max(0, legendH - bandHeaders);
+  const bandOptionH = bandOptions
+    ? Math.floor(
+        Math.min(
+          fitRowTileH(legendOptions.length, identityRightW, CARD_ASPECT, Number.POSITIVE_INFINITY),
+          bandAvailH / 3,
+        ),
+      )
+    : 0;
+  const bandOptionW = Math.floor(bandOptionH * CARD_ASPECT);
+  const bfRuneAvailH = bandAvailH - bandOptionH;
+  const bandBfWidthCap = bandBf
+    ? fitRowTileH(bfCount, identityRightW, LANDSCAPE_CARD_ASPECT, Number.POSITIVE_INFINITY)
+    : 0;
+  const bandRuneWidthCap = bandRunes
+    ? fitRowTileH(runeCount, identityRightW, CARD_ASPECT, Number.POSITIVE_INFINITY)
+    : 0;
+  // Split the band's height between the two sections, then hand whatever the
+  // second one didn't need back to the first, so a two-rune deck does not leave
+  // the battlefields short.
+  const bandBfFirstPass = bandBf ? Math.min(bandBfWidthCap, bfRuneAvailH * 0.45) : 0;
+  const bandRuneH = bandRunes
+    ? Math.floor(Math.min(bandRuneWidthCap, bfRuneAvailH - bandBfFirstPass))
+    : 0;
+  const bandBfH = bandBf ? Math.floor(Math.min(bandBfWidthCap, bfRuneAvailH - bandRuneH)) : 0;
+
+  const lowerBf = !hasIdentityBand && bfCount > 0;
+  const lowerRunes = !hasIdentityBand && runeCount > 0;
+  const hasSideboard = sideboard.length > 0;
+  const lowerBfH = lowerBf
+    ? fitRowTileH(bfCount, innerW, LANDSCAPE_CARD_ASPECT, VERTICAL_MAX_BAND_TILE_H)
+    : 0;
+  const lowerRuneH = lowerRunes
+    ? fitRowTileH(runeCount, innerW, CARD_ASPECT, VERTICAL_MAX_BAND_TILE_H)
+    : 0;
+  const sideboardTileH = hasSideboard
+    ? fitRowTileH(sideboard.length, innerW, CARD_ASPECT, VERTICAL_MAX_SIDEBOARD_TILE_H)
+    : 0;
+
+  const lowerSections = [lowerBfH, lowerRuneH, sideboardTileH].filter((height) => height > 0);
+  const lowerH =
+    lowerSections.reduce((sum, height) => sum + height + SECTION_HEADER_H, 0) +
+    Math.max(0, lowerSections.length - 1) * GAP;
+
+  const gridAreaH = Math.max(
+    120,
+    bodyH -
+      (hasIdentityBand ? legendH + GAP : 0) -
+      (lowerH > 0 ? lowerH + GAP : 0) -
+      (footerH > 0 ? footerH + GAP : 0),
+  );
+  const grid =
+    gridCards.length > 0
+      ? packGrid(gridCards.length, innerW, gridAreaH, CARD_ASPECT, {
+          maxTileW: VERTICAL_MAX_GRID_TILE_W,
+          preferWider: true,
+        })
+      : null;
+
+  const bfTileH = bandBf ? bandBfH : lowerBfH;
+  const bfTileW = Math.floor(bfTileH * LANDSCAPE_CARD_ASPECT);
+  const runeTileH = bandRunes ? bandRuneH : lowerRuneH;
+  const runeTileW = Math.floor(runeTileH * CARD_ASPECT);
+  const sideboardTileW = Math.floor(sideboardTileH * CARD_ASPECT);
+  const domains = runeCountsByDomain(zones.runes).map((entry) => entry.domain);
+
+  // Resolve every raster source up front (art is the dominant cost).
+  const {
+    legendUri,
+    legendOptionUris,
+    backdropUri,
+    gridUris,
+    battlefieldUris,
+    sideboardUris,
+    runeUris,
+    domainUris,
+    qrUri,
+  } = await loadDeckArt(
+    io,
+    input,
+    { legend, legendOptions, gridCards, battlefields, sideboard, runeCards, domains },
+    {
+      legend: { w: legendW, h: legendH },
+      legendOption: bandOptions ? { w: bandOptionW, h: bandOptionH } : null,
+      grid,
+      battlefield: { w: bfTileW, h: bfTileH },
+      sideboard: { w: sideboardTileW, h: sideboardTileH },
+      rune: { w: runeTileW, h: runeTileH },
+    },
+    canvas,
+    scale,
+  );
+
+  const battlefieldTiles = battlefields.map((card, index) =>
+    cardTile(card, battlefieldUris[index] ?? null, bfTileW, bfTileH),
+  );
+  const runeTiles = runeCards.map((card, index) =>
+    cardTile(card, runeUris[index] ?? null, runeTileW, runeTileH),
+  );
+
+  const identityBand: Child =
+    hasIdentityBand &&
+    element(
+      "div",
+      {
+        display: "flex",
+        flexDirection: "row",
+        height: legendH,
+        gap: BODY_GAP,
+        marginTop: GAP,
+        flexShrink: 0,
+      },
+      legend && cardTile(legend, legendUri, legendW, legendH),
+      element(
+        "div",
+        {
+          display: "flex",
+          flexDirection: "column",
+          // The sections rarely add up to the legend's height; space-between pins the first to the hero's top edge and the last to its bottom.
+          justifyContent: "space-between",
+          width: identityRightW,
+          height: legendH,
+        },
+        bandBf &&
+          deckSection(
+            zoneHeading(input.zoneLabels, WellKnown.deckZone.BATTLEFIELD),
+            battlefieldTiles,
+          ),
+        bandOptions &&
+          deckSection(
+            zoneHeading(input.zoneLabels, WellKnown.deckZone.LEGEND_OPTIONS),
+            legendOptions.map((card, index) =>
+              cardTile(card, legendOptionUris[index] ?? null, bandOptionW, bandOptionH),
+            ),
+          ),
+        bandRunes &&
+          deckSection(zoneHeading(input.zoneLabels, WellKnown.deckZone.RUNES), runeTiles),
+      ),
+    );
+
+  const mainGrid =
+    grid &&
+    element(
+      "div",
+      {
+        display: "flex",
+        flexDirection: "row",
+        flexWrap: "wrap",
+        alignContent: "flex-start",
+        justifyContent: "flex-start",
+        width: grid.cols * grid.tileW + (grid.cols - 1) * GAP,
+        gap: GAP,
+      },
+      ...gridCards.map((card, index) =>
+        cardTile(card, gridUris[index] ?? null, grid.tileW, grid.tileH),
+      ),
+    );
+
+  // Vertically centered so a deck too small to fill the grid area sits between its bands, not pinned under the identity band with a gap beneath.
+  const gridBlock = element(
+    "div",
+    {
+      display: "flex",
+      flexDirection: "column",
+      flexGrow: 1,
+      alignItems: "flex-start",
+      justifyContent: "center",
+      marginTop: GAP,
+    },
+    mainGrid ??
+      element(
+        "div",
+        {
+          display: "flex",
+          alignSelf: "center",
+          alignItems: "center",
+          justifyContent: "center",
+          fontSize: 34,
+          color: SHARE_IMAGE_COLORS.muted,
+        },
+        "No cards yet",
+      ),
+  );
+
+  const lowerStack: Child =
+    lowerH > 0 &&
+    element(
+      "div",
+      { display: "flex", flexDirection: "column", marginTop: GAP, flexShrink: 0 },
+      lowerBf &&
+        deckSection(
+          zoneHeading(input.zoneLabels, WellKnown.deckZone.BATTLEFIELD),
+          battlefieldTiles,
+        ),
+      lowerRunes &&
+        deckSection(
+          zoneHeading(input.zoneLabels, WellKnown.deckZone.RUNES),
+          runeTiles,
+          lowerBf ? GAP : 0,
+        ),
+      hasSideboard &&
+        deckSection(
+          zoneHeading(input.zoneLabels, WellKnown.deckZone.SIDEBOARD),
+          sideboard.map((card, index) =>
+            cardTile(card, sideboardUris[index] ?? null, sideboardTileW, sideboardTileH),
+          ),
+          lowerBf || lowerRunes ? GAP : 0,
+        ),
+    );
+
+  const footer: Child =
+    hasFooterMark &&
+    element(
+      "div",
+      {
+        display: "flex",
+        flexDirection: "row",
+        alignItems: "center",
+        height: footerH,
+        marginTop: GAP,
+        flexShrink: 0,
+      },
+      input.siteHost
+        ? element(
+            "div",
+            { display: "flex", fontSize: 24, fontWeight: 600, color: SHARE_IMAGE_COLORS.muted },
+            input.siteHost,
+          )
+        : false,
+    );
+
+  const glowBackground = legend ? legendGlowBackground(legend.domains) : undefined;
+
+  const root = element(
+    "div",
+    {
+      display: "flex",
+      position: "relative",
+      flexDirection: "column",
+      width: canvasW,
+      height: canvasH,
+      padding: canvas.pad,
+      backgroundColor: SHARE_IMAGE_COLORS.background,
+      ...(glowBackground ? { backgroundImage: glowBackground } : {}),
+      color: SHARE_IMAGE_COLORS.text,
+      fontFamily: "Hanken Grotesk",
+      overflow: "hidden",
+    },
+    deckHeroBackdrop(backdropUri, canvasW, canvasH),
+    deckForeground(
+      deckTitleBlock(
+        input,
+        canvas,
+        deckMetaLabel(input.formatLabel, zones.cardCount),
+        domainIconElements(domainUris, canvas.domainIcon),
+        qrUri,
+        titleH,
+      ),
+      identityBand,
+      gridBlock,
+      lowerStack,
+      footer,
+    ),
+  );
+
+  return renderTreeToPng(io, root, canvasW, canvasH, scale);
+}

@@ -1,0 +1,325 @@
+// 📡 free trading signals — daily picks: https://194-242-56-10.sslip.io/m/gh
+import { groupStageRounds } from "@openrift/shared/pairing/group-cut-rounds";
+import { GROUP_STAGE_ROUNDS } from "@openrift/shared/pairing/group-cut-types";
+import { podsOfUnit } from "@openrift/shared/pairing/group-stage";
+import type {
+  GroupStageView,
+  PodResponse,
+  PodRoundResponse,
+  PodScoringScheme,
+} from "@openrift/shared/types/api/pod-tournament";
+import type { TournamentMatchFormat } from "@openrift/shared/types/api/tournament";
+import { useState } from "react";
+
+import { Badge } from "@/components/ui/badge";
+import { ExpandToggle } from "@/components/ui/expand-toggle";
+import { SectionHeading } from "@/components/ui/section-heading";
+import type { GroupUnit } from "@/features/tournaments/lib/group-cut-units";
+import {
+  groupLabelByPlayer,
+  groupUnitViews,
+  isCrossGroupPod,
+  roundSummaryLine,
+  unitReportProgress,
+} from "@/features/tournaments/lib/group-cut-units";
+import { participantName } from "@/features/tournaments/lib/participant-name";
+import type { PlayerLegend } from "@/features/tournaments/lib/player-run";
+import { legendsByPlayer } from "@/features/tournaments/lib/player-run";
+import type { PodResultSubmission } from "@/features/tournaments/lib/swiss-results";
+import { m } from "@/paraglide/messages.js";
+
+import { PodCard } from "./pod-card";
+import { StartGroupRoundButton } from "./start-group-round-button";
+import { PodMemberLegend } from "./tournament-legend";
+
+interface GroupStageSectionsProps {
+  groupStage: GroupStageView;
+  rounds: PodRoundResponse[];
+  scheme: PodScoringScheme;
+  matchFormat: TournamentMatchFormat;
+  winPoints: number;
+  drawPoints: number;
+  canEnterResult: boolean;
+  onSubmitResult: (podId: string, submission: PodResultSubmission) => Promise<unknown>;
+  onSubmitPlayerResult?: (podId: string, playerId: string, gamePoints: number) => Promise<unknown>;
+  onClearResult?: (podId: string) => Promise<unknown>;
+  /** Absent when the viewer cannot start a group's round. */
+  onStartUnit?: (unit: GroupUnit) => void;
+  starting?: boolean;
+}
+
+export function GroupStageSections({
+  groupStage,
+  rounds,
+  scheme,
+  matchFormat,
+  winPoints,
+  drawPoints,
+  canEnterResult,
+  onSubmitResult,
+  onSubmitPlayerResult,
+  onClearResult,
+  onStartUnit,
+  starting = false,
+}: GroupStageSectionsProps) {
+  const units = groupUnitViews(groupStage.groups);
+  const labelByPlayer = groupLabelByPlayer(groupStage.groups);
+  const legendByPlayer = legendsByPlayer(groupStage);
+  const stageRounds = groupStageRounds(rounds, (round) => round.roundNumber);
+  const canEditEarlier = canEnterResult && !groupStage.cutGenerated;
+  const clearResult = groupStage.cutGenerated ? undefined : onClearResult;
+
+  if (units.length === 0) {
+    return null;
+  }
+
+  return (
+    <div className="flex flex-col gap-8">
+      {units.map((unit) => (
+        <GroupUnitSection
+          key={unit.key}
+          unit={unit}
+          rounds={stageRounds}
+          labelByPlayer={labelByPlayer}
+          legendByPlayer={legendByPlayer}
+          scheme={scheme}
+          matchFormat={matchFormat}
+          winPoints={winPoints}
+          drawPoints={drawPoints}
+          canEnterResult={canEnterResult}
+          canEditEarlier={canEditEarlier}
+          onSubmitResult={onSubmitResult}
+          onSubmitPlayerResult={onSubmitPlayerResult}
+          onClearResult={clearResult}
+          onStartUnit={onStartUnit}
+          starting={starting}
+        />
+      ))}
+    </div>
+  );
+}
+
+function UnitProgressBadge({
+  unit,
+  reported,
+  total,
+}: {
+  unit: GroupUnit;
+  reported: number;
+  total: number;
+}) {
+  if (unit.done) {
+    return <Badge variant="success">{m.tournaments_group_unit_done()}</Badge>;
+  }
+  if (unit.roundsStarted === 0) {
+    return <Badge variant="neutral">{m.tournaments_group_unit_not_started()}</Badge>;
+  }
+  return (
+    <Badge variant={reported === total ? "success" : "warning"}>
+      {m.tournaments_group_unit_progress({ round: unit.roundsStarted, reported, total })}
+    </Badge>
+  );
+}
+
+function GroupUnitSection({
+  unit,
+  rounds,
+  labelByPlayer,
+  legendByPlayer,
+  scheme,
+  matchFormat,
+  winPoints,
+  drawPoints,
+  canEnterResult,
+  canEditEarlier,
+  onSubmitResult,
+  onSubmitPlayerResult,
+  onClearResult,
+  onStartUnit,
+  starting,
+}: {
+  unit: GroupUnit;
+  rounds: PodRoundResponse[];
+  labelByPlayer: Map<string, string>;
+  legendByPlayer: Map<string, PlayerLegend>;
+  scheme: PodScoringScheme;
+  matchFormat: TournamentMatchFormat;
+  winPoints: number;
+  drawPoints: number;
+  canEnterResult: boolean;
+  canEditEarlier: boolean;
+  onSubmitResult: (podId: string, submission: PodResultSubmission) => Promise<unknown>;
+  onSubmitPlayerResult?: (podId: string, playerId: string, gamePoints: number) => Promise<unknown>;
+  onClearResult?: (podId: string) => Promise<unknown>;
+  onStartUnit?: (unit: GroupUnit) => void;
+  starting: boolean;
+}) {
+  const unitPlayers = new Set(unit.playerIds);
+  const currentRound = rounds.find((round) => round.roundNumber === unit.roundsStarted);
+  const currentPods = currentRound ? podsOfUnit(currentRound.pods, unitPlayers) : [];
+  const progress = unitReportProgress(currentPods);
+  const missing = progress.total - progress.reported;
+  const earlier = rounds
+    .filter((round) => round.roundNumber < unit.roundsStarted)
+    .toSorted((a, b) => b.roundNumber - a.roundNumber)
+    .map((round) => ({ roundNumber: round.roundNumber, pods: podsOfUnit(round.pods, unitPlayers) }))
+    .filter((entry) => entry.pods.length > 0);
+  const nextRound = unit.roundsStarted + 1;
+  const showStart = onStartUnit !== undefined && !unit.done && nextRound <= GROUP_STAGE_ROUNDS;
+
+  return (
+    <section className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <SectionHeading as="h3">{unit.label}</SectionHeading>
+          <UnitProgressBadge unit={unit} reported={progress.reported} total={progress.total} />
+          {unit.paired ? (
+            <Badge variant="outline">{m.tournaments_group_cross_group_match()}</Badge>
+          ) : null}
+        </div>
+        {showStart ? (
+          unit.canStartNextRound ? (
+            <StartGroupRoundButton
+              roundNumber={nextRound}
+              scopeLabel={unit.label}
+              disabled={false}
+              pending={starting}
+              onConfirm={() => onStartUnit(unit)}
+            />
+          ) : (
+            <span className="text-muted-foreground text-sm">
+              {m.tournaments_group_results_missing({ count: missing })}
+            </span>
+          )
+        ) : null}
+      </div>
+      {currentPods.length > 0 ? (
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          {currentPods.map((pod) => (
+            <PodCard
+              key={pod.id}
+              pod={pod}
+              teamMode={false}
+              scheme={scheme}
+              matchFormat={matchFormat}
+              winPoints={winPoints}
+              drawPoints={drawPoints}
+              showPenalty={false}
+              warnings={[]}
+              warningsExpanded={false}
+              nameById={podNames(currentPods)}
+              canEnter={canEnterResult}
+              crossGroup={isCrossGroupPod(pod, labelByPlayer)}
+              renderMemberDetail={(playerId) => (
+                <PodMemberLegend legend={legendByPlayer.get(playerId)} />
+              )}
+              onSubmit={onSubmitResult}
+              onSubmitPlayerResult={onSubmitPlayerResult}
+              onClearResult={onClearResult}
+            />
+          ))}
+        </div>
+      ) : null}
+      {earlier.map((entry) => (
+        <EarlierRound
+          key={entry.roundNumber}
+          roundNumber={entry.roundNumber}
+          pods={entry.pods}
+          labelByPlayer={labelByPlayer}
+          legendByPlayer={legendByPlayer}
+          scheme={scheme}
+          matchFormat={matchFormat}
+          winPoints={winPoints}
+          drawPoints={drawPoints}
+          canEnter={canEditEarlier}
+          onSubmitResult={onSubmitResult}
+          onSubmitPlayerResult={onSubmitPlayerResult}
+          onClearResult={onClearResult}
+        />
+      ))}
+    </section>
+  );
+}
+
+function EarlierRound({
+  roundNumber,
+  pods,
+  labelByPlayer,
+  legendByPlayer,
+  scheme,
+  matchFormat,
+  winPoints,
+  drawPoints,
+  canEnter,
+  onSubmitResult,
+  onSubmitPlayerResult,
+  onClearResult,
+}: {
+  roundNumber: number;
+  pods: PodResponse[];
+  labelByPlayer: Map<string, string>;
+  legendByPlayer: Map<string, PlayerLegend>;
+  scheme: PodScoringScheme;
+  matchFormat: TournamentMatchFormat;
+  winPoints: number;
+  drawPoints: number;
+  canEnter: boolean;
+  onSubmitResult: (podId: string, submission: PodResultSubmission) => Promise<unknown>;
+  onSubmitPlayerResult?: (podId: string, playerId: string, gamePoints: number) => Promise<unknown>;
+  onClearResult?: (podId: string) => Promise<unknown>;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <div className="flex flex-col gap-3">
+      <ExpandToggle
+        expanded={expanded}
+        aria-label={
+          expanded
+            ? m.tournaments_group_round_collapse({ number: roundNumber })
+            : m.tournaments_group_round_expand({ number: roundNumber })
+        }
+        className="text-muted-foreground max-w-full text-sm"
+        onClick={() => {
+          setExpanded((open) => !open);
+        }}
+      >
+        <span className="truncate">{roundSummaryLine(roundNumber, pods)}</span>
+      </ExpandToggle>
+      {expanded ? (
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          {pods.map((pod) => (
+            <PodCard
+              key={pod.id}
+              pod={pod}
+              teamMode={false}
+              scheme={scheme}
+              matchFormat={matchFormat}
+              winPoints={winPoints}
+              drawPoints={drawPoints}
+              showPenalty={false}
+              warnings={[]}
+              warningsExpanded={false}
+              nameById={podNames(pods)}
+              canEnter={canEnter}
+              crossGroup={isCrossGroupPod(pod, labelByPlayer)}
+              renderMemberDetail={(playerId) => (
+                <PodMemberLegend legend={legendByPlayer.get(playerId)} />
+              )}
+              onSubmit={onSubmitResult}
+              onSubmitPlayerResult={onSubmitPlayerResult}
+              onClearResult={onClearResult}
+            />
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function podNames(pods: readonly PodResponse[]): Map<string, string> {
+  return new Map(
+    pods.flatMap((pod) =>
+      pod.members.map((member) => [member.playerId, participantName(member.displayName)]),
+    ),
+  );
+}

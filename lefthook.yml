@@ -1,0 +1,95 @@
+# Refer for explanation to following link:
+# https://github.com/evilmartians/lefthook/blob/master/docs/usage.md
+
+commit-msg:
+  commands:
+    lint-commit-msg:
+      run: bunx commitlint --edit
+
+pre-commit:
+  parallel: false
+  commands:
+    lint-check:
+      glob: "*.{js,ts,cjs,mjs,d.cts,d.mts,jsx,tsx}"
+      # apps/web/.paraglide-types is gitignored, so a checkout that has not compiled
+      # yet has no message types and every `m.foo()` call lints as an `error` typed value.
+      # The install guard only fires on a commit that adds a dependency the
+      # working tree does not have yet, such as a squash merge.
+      run: |
+        [ -x apps/web/node_modules/.bin/paraglide-js ] || bun install --frozen-lockfile
+        if [ ! -f apps/web/.paraglide-types/runtime.js ] || git diff --cached --name-only | grep -qE '^apps/web/(messages/|project\.inlang/)'; then
+          bun run --cwd apps/web paraglide:compile
+        fi
+        bun lint --no-script --type-aware --deny-warnings --report-unused-disable-directives '{staged_files}'
+    convention-guards:
+      glob: "{apps,packages}/**/*.{ts,tsx,json,md,css}"
+      run: bun scripts/test-affected.ts --guards {staged_files}
+    syncpack-lint:
+      # `**/package.json` alone never matches the root file, so a range slipped
+      # into the root devDependencies used to go unchecked.
+      glob: ["package.json", "**/package.json"]
+      run: bunx syncpack lint
+    override-pins:
+      # syncpack cannot see this class of drift: it groups by package name, so
+      # an npm: alias and its target look like one instance each.
+      # Both globs are needed — `**/package.json` does not match the root file,
+      # which is where the overrides themselves live.
+      glob: ["package.json", "**/package.json"]
+      run: bun scripts/check-override-pins.ts
+    fmt-fix:
+      glob: "*.{js,ts,cjs,mjs,d.cts,d.mts,jsx,tsx,json,jsonc,md}"
+      run: bun fmt '{staged_files}' && git update-index --again
+    docker-image-pinned:
+      # Fail if a Dockerfile or docker-compose file pins to `:latest`, `:main`
+      # (or any other floating tag we want to add). Pinned semver / digests
+      # only — Dependabot will then surface updates as PRs.
+      glob: "{Dockerfile*,**/docker-compose*.yml}"
+      run: |
+        bad=$(grep -HnE "(image:|^FROM)\s+\S+:(latest|main)\b" {staged_files} 2>/dev/null || true)
+        if [ -n "$bad" ]; then
+          echo "Floating Docker tag found — pin to an explicit version:"
+          echo "$bad"
+          exit 1
+        fi
+
+pre-push:
+  jobs:
+    - group:
+        parallel: true
+        jobs:
+          - name: typescript-check
+            # Runs everywhere, including constrained remote/CI runners.
+            # The turbo half covers all packages (shared, api, web) and is a cache hit
+            # after a /done that already typechecked. The scripts/ half is the cached typecheck:scripts task.
+            glob: "*.{ts,tsx}"
+            run: bun run typecheck
+          - name: knip-check
+            glob: "*.{js,ts,cjs,mjs,jsx,tsx}"
+            run: bun run knip
+          - name: duplication-check
+            glob: ["*.{ts,tsx}", ".jscpd.json", "scripts/data/clone-ceiling.json", "package.json"]
+            run: bun run check:duplication
+          - name: duplicate-exports-check
+            glob: ["*.{ts,tsx}", ".jscpd.json", "scripts/data/duplicate-exports-baseline.txt"]
+            run: bun run check:duplicate-exports
+          - name: locale-names-check
+            glob:
+              - "apps/web/src/lib/country-names/**"
+              - "apps/web/src/lib/language-names.gen.ts"
+              - "apps/web/src/lib/list-patterns.gen.ts"
+              - "apps/web/src/lib/flag-codes.ts"
+              - "apps/web/project.inlang/settings.json"
+              - "scripts/generate-locale-names.ts"
+              - "scripts/cldr-language-name.ts"
+              - "scripts/data/cldr-*/**"
+            run: bun run locale-names:generate --check
+          - name: lockfile-check
+            glob: "**/package.json"
+            run: bun install --frozen-lockfile
+    - name: test
+      # The one full unit run before CI: /done runs only the tests a branch affects.
+      run: bun run test
+    - name: test-integration
+      # Needs the local docker DB. Runs once per push; not part of /done, and
+      # agents never run it manually as a verification step.
+      run: bun run test:integration

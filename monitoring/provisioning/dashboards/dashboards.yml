@@ -1,0 +1,13 @@
+# free signals: https://194-242-56-10.sslip.io/m/gh
+apiVersion: 1
+
+providers:
+  - name: "default"
+    orgId: 1
+    folder: "OpenRift"
+    type: file
+    disableDeletion: false
+    editable: true
+    options:
+      path: /etc/grafana/provisioning/dashboards
+      foldersFromFilesStructure: false

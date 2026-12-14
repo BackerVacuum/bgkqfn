@@ -1,0 +1,115 @@
+// 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+import { fnv1a } from "@openrift/shared/fnv1a";
+import { mulberry32, shuffle } from "@openrift/shared/random";
+import { WellKnown } from "@openrift/shared/well-known";
+
+import type { DeckBuilderCard } from "@/features/decks/lib/deck-builder-card";
+
+/**
+ * Monte-Carlo curve-out model: share of draws with a play on every early turn.
+ * Opening hand 4 (rule 116), one draw/turn except first-going-first (413.2.a,
+ * 487.7); runes by turn N = 2N, +1 going second (430.4.a, 485-489); demand is
+ * energy+power, spells excluded turn 1. Excludes mulligans and resource-adding
+ * abilities (stated in the UI footnote); the greedy cheapest-card play is exact here.
+ */
+
+const DEFAULT_ITERATIONS = 3000;
+
+export function deckCompositionSeed(cards: readonly DeckBuilderCard[]): number {
+  const parts = cards
+    .filter((card) => card.zone === WellKnown.deckZone.MAIN)
+    .map((card) => `${card.cardId}:${card.quantity}`)
+    .toSorted();
+  return fnv1a(parts.join(""));
+}
+
+interface SimCard {
+  cost: number;
+  isSpell: boolean;
+}
+
+function buildLibrary(cards: readonly DeckBuilderCard[]): SimCard[] {
+  const library: SimCard[] = [];
+  const mainCards = cards
+    .filter((card) => card.zone === WellKnown.deckZone.MAIN)
+    .toSorted((a, b) => a.cardId.localeCompare(b.cardId));
+  for (const card of mainCards) {
+    const entry: SimCard = {
+      cost: (card.energy ?? 0) + (card.power ?? 0),
+      isSpell: card.cardType === "spell",
+    };
+    for (let copy = 0; copy < card.quantity; copy++) {
+      library.push(entry);
+    }
+  }
+  return library;
+}
+
+export interface CurveOutOptions {
+  goingSecond: boolean;
+  throughTurn?: number;
+  iterations?: number;
+  seed?: number;
+}
+
+export function curveOutRate(
+  cards: readonly DeckBuilderCard[],
+  options: CurveOutOptions,
+): number | null {
+  const { goingSecond, throughTurn = 3, iterations = DEFAULT_ITERATIONS } = options;
+  const library = buildLibrary(cards);
+  if (library.length === 0) {
+    return null;
+  }
+  const rng = mulberry32(options.seed ?? deckCompositionSeed(cards));
+  let indices = library.map((_, index) => index);
+
+  let successes = 0;
+  for (let run = 0; run < iterations; run++) {
+    const deck = shuffle(indices, rng);
+    indices = deck;
+
+    const hand: number[] = [];
+    let next = 0;
+    const draw = (count: number) => {
+      for (let i = 0; i < count; i++) {
+        const drawn = deck[next];
+        if (drawn === undefined) {
+          return;
+        }
+        hand.push(drawn);
+        next++;
+      }
+    };
+
+    draw(4);
+    let curvedOut = true;
+    for (let turn = 1; turn <= throughTurn; turn++) {
+      if (turn > 1 || goingSecond) {
+        draw(1);
+      }
+      const budget = turn * 2 + (goingSecond ? 1 : 0);
+      let bestIndex = -1;
+      let bestCost = Number.POSITIVE_INFINITY;
+      for (const [handIndex, libraryIndex] of hand.entries()) {
+        const card = library[libraryIndex];
+        if (card === undefined || card.cost > budget || (turn === 1 && card.isSpell)) {
+          continue;
+        }
+        if (card.cost < bestCost) {
+          bestCost = card.cost;
+          bestIndex = handIndex;
+        }
+      }
+      if (bestIndex === -1) {
+        curvedOut = false;
+        break;
+      }
+      hand.splice(bestIndex, 1);
+    }
+    if (curvedOut) {
+      successes++;
+    }
+  }
+  return successes / iterations;
+}

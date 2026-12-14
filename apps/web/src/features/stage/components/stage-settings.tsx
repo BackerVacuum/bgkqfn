@@ -1,0 +1,272 @@
+import type { StageGround } from "@openrift/shared/contracts/stage-presets";
+import { CARD_SCALE } from "@openrift/shared/overlay-scale";
+import type { ReactNode } from "react";
+
+import { SettingsRow } from "@/components/layout/settings-row";
+import { Field, FieldLabel, FieldTitle } from "@/components/ui/field";
+import { Kbd } from "@/components/ui/kbd";
+import { SegmentedControl } from "@/components/ui/segmented-control";
+import { Slider } from "@/components/ui/slider";
+import { Switch } from "@/components/ui/switch";
+import { StagePresetSettings } from "@/features/stage/components/stage-preset-settings";
+import { StageTileSizeSlider } from "@/features/stage/components/stage-shell";
+import { plateFieldOptions } from "@/features/stage/lib/plate-fields";
+import { usePresentationStore } from "@/features/stage/stores/presentation-store";
+import { m } from "@/paraglide/messages.js";
+
+function StageToggleRow({
+  id,
+  label,
+  hotkey,
+  checked,
+  onToggle,
+}: {
+  id: string;
+  label: string;
+  hotkey?: string;
+  checked: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <SettingsRow label={label} htmlFor={id}>
+      {hotkey && <Kbd>{hotkey}</Kbd>}
+      <Switch id={id} checked={checked} onCheckedChange={onToggle} />
+    </SettingsRow>
+  );
+}
+
+function PlateFieldSettings() {
+  const plateFieldState = usePresentationStore((state) => state.plateFields);
+  const togglePlateField = usePresentationStore((state) => state.togglePlateField);
+
+  return (
+    <div className="ml-4 flex flex-col gap-2">
+      {plateFieldOptions().map((field) => (
+        <StageToggleRow
+          key={field.key}
+          id={`stage-plate-${field.key}`}
+          label={field.label}
+          checked={plateFieldState[field.key]}
+          onToggle={() => togglePlateField(field.key)}
+        />
+      ))}
+    </div>
+  );
+}
+
+function grounds(): { value: StageGround; label: string }[] {
+  return [
+    { value: "black", label: m.stage_ground_black() },
+    { value: "green", label: m.stage_ground_green() },
+    { value: "magenta", label: m.stage_ground_magenta() },
+  ];
+}
+
+function GroundSettings() {
+  const ground = usePresentationStore((state) => state.ground);
+  const setGround = usePresentationStore((state) => state.setGround);
+
+  return (
+    <Field>
+      <FieldTitle>{m.stage_ground_label()}</FieldTitle>
+      <SegmentedControl
+        aria-label={m.stage_ground_label()}
+        options={grounds()}
+        value={ground}
+        onValueChange={setGround}
+        className="grid w-full grid-cols-3"
+      />
+    </Field>
+  );
+}
+
+export interface StageObsControls {
+  enabled: boolean;
+  onToggle: () => void;
+}
+
+function BoardSettings({ obs }: { obs?: StageObsControls }) {
+  const handleObsToggle = obs?.onToggle;
+  const boardMode = usePresentationStore((state) => state.boardMode);
+  const showRank = usePresentationStore((state) => state.showRank);
+  const reveal = usePresentationStore((state) => state.reveal);
+  const direction = usePresentationStore((state) => state.direction);
+  const toggleBoard = usePresentationStore((state) => state.toggleBoard);
+  const toggleRank = usePresentationStore((state) => state.toggleRank);
+  const toggleReveal = usePresentationStore((state) => state.toggleReveal);
+  const toggleDirection = usePresentationStore((state) => state.toggleDirection);
+
+  return (
+    <>
+      <StageToggleRow
+        id="stage-board-mode"
+        label={m.stage_toggle_whole_board()}
+        hotkey="B"
+        checked={boardMode}
+        onToggle={toggleBoard}
+      />
+      <StageToggleRow
+        id="stage-show-rank"
+        label={m.stage_toggle_tier_badge()}
+        hotkey="K"
+        checked={showRank}
+        onToggle={toggleRank}
+      />
+      <StageToggleRow
+        id="stage-reveal"
+        label={m.stage_toggle_fill_as_you_go()}
+        hotkey="R"
+        checked={reveal}
+        onToggle={toggleReveal}
+      />
+      <StageToggleRow
+        id="stage-direction"
+        label={m.stage_toggle_start_at_bottom()}
+        hotkey="D"
+        checked={direction === "worst-first"}
+        onToggle={toggleDirection}
+      />
+      {boardMode && <StageTileSizeSlider />}
+      {handleObsToggle && (
+        <StageToggleRow
+          id="stage-obs-board"
+          label={m.stage_toggle_board_on_obs()}
+          hotkey="O"
+          checked={obs?.enabled === true}
+          onToggle={handleObsToggle}
+        />
+      )}
+    </>
+  );
+}
+
+// Editing state lives in the URL, not the presentation store, and stays out of {@link captureStagePreset}.
+export interface StageEditControls {
+  editing: boolean;
+  onToggle: () => void;
+  status?: ReactNode;
+}
+
+export function StageSettings({
+  boardControls,
+  obs,
+  edit,
+}: {
+  boardControls: boolean;
+  obs?: StageObsControls;
+  edit?: StageEditControls;
+}) {
+  const showText = usePresentationStore((state) => state.showText);
+  const showStrip = usePresentationStore((state) => state.showStrip);
+  const showHelp = usePresentationStore((state) => state.showHelp);
+  const cardScale = usePresentationStore((state) => state.cardScale);
+  const boardMode = usePresentationStore((state) => state.boardMode);
+  const showHero = usePresentationStore((state) => state.showHero);
+  const reveal = usePresentationStore((state) => state.reveal);
+  const toggleText = usePresentationStore((state) => state.toggleText);
+  const toggleStrip = usePresentationStore((state) => state.toggleStrip);
+  const toggleHelp = usePresentationStore((state) => state.toggleHelp);
+  const toggleHero = usePresentationStore((state) => state.toggleHero);
+  const setCardScale = usePresentationStore((state) => state.setCardScale);
+
+  const handleScale = (value: number | readonly number[]) => {
+    const next = Array.isArray(value) ? value[0] : value;
+    if (typeof next === "number") {
+      setCardScale(next / 100);
+    }
+  };
+
+  const handleEditToggle = edit?.onToggle;
+  const editing = edit?.editing === true;
+
+  const editRow = handleEditToggle && (
+    <StageToggleRow
+      id="stage-edit"
+      label={m.stage_toggle_edit_board()}
+      hotkey="E"
+      checked={editing}
+      onToggle={handleEditToggle}
+    />
+  );
+
+  if (editing) {
+    return (
+      <>
+        {editRow}
+        <StageTileSizeSlider />
+        <StageToggleRow
+          id="stage-show-help"
+          label={m.stage_toggle_key_list()}
+          hotkey="?"
+          checked={showHelp}
+          onToggle={toggleHelp}
+        />
+        <GroundSettings />
+        <StagePresetSettings />
+      </>
+    );
+  }
+
+  const heroSwitchApplies = boardControls && boardMode;
+  const cardOnStage = !heroSwitchApplies || showHero || reveal;
+
+  return (
+    <>
+      {editRow}
+      {heroSwitchApplies && (
+        <StageToggleRow
+          id="stage-show-hero"
+          label={m.stage_toggle_current_card()}
+          hotkey="C"
+          // A reveal always shows the hero, regardless of this switch.
+          checked={showHero || reveal}
+          onToggle={toggleHero}
+        />
+      )}
+      {cardOnStage && (
+        <Field>
+          <div className="flex items-center justify-between">
+            <FieldLabel htmlFor="stage-card-size">{m.stage_card_size()}</FieldLabel>
+            <span className="text-muted-foreground font-mono text-sm tabular-nums">
+              {Math.round(cardScale * 100)}%
+            </span>
+          </div>
+          <Slider
+            id="stage-card-size"
+            aria-label={m.stage_card_size()}
+            min={Math.round(CARD_SCALE.min * 100)}
+            max={Math.round(CARD_SCALE.max * 100)}
+            step={5}
+            value={[Math.round(cardScale * 100)]}
+            onValueChange={handleScale}
+          />
+        </Field>
+      )}
+      <StageToggleRow
+        id="stage-show-text"
+        label={m.stage_toggle_text_panel()}
+        hotkey="T"
+        checked={showText}
+        onToggle={toggleText}
+      />
+      {showText && <PlateFieldSettings />}
+      <StageToggleRow
+        id="stage-show-strip"
+        label={m.stage_toggle_thumbnail_strip()}
+        hotkey="F"
+        checked={showStrip}
+        onToggle={toggleStrip}
+      />
+      <StageToggleRow
+        id="stage-show-help"
+        label={m.stage_toggle_key_list()}
+        hotkey="?"
+        checked={showHelp}
+        onToggle={toggleHelp}
+      />
+      {boardControls && <BoardSettings obs={obs} />}
+      <GroundSettings />
+      <StagePresetSettings />
+    </>
+  );
+}

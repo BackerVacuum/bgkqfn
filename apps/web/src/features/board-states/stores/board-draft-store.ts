@@ -1,0 +1,55 @@
+import type { BoardDocument } from "@openrift/shared/board-state";
+import { upgradeBoardDocument } from "@openrift/shared/board-state";
+import { create } from "zustand";
+import { persist } from "zustand/middleware";
+
+import { mergeFields } from "@/lib/persist-merge";
+
+export interface BoardDraft {
+  title: string;
+  coreRulesVersion: string | null;
+  tournamentRulesVersion: string | null;
+  document: BoardDocument;
+}
+
+interface BoardDraftState {
+  draft: BoardDraft | null;
+  saveDraft: (draft: BoardDraft) => void;
+  clearDraft: () => void;
+}
+
+function stringOrNull(value: unknown): string | null {
+  return typeof value === "string" ? value : null;
+}
+
+export function parseBoardDraft(value: unknown): BoardDraft | null {
+  if (typeof value !== "object" || value === null) {
+    return null;
+  }
+  const raw = value as Record<string, unknown>;
+  const document = upgradeBoardDocument(raw.document);
+  if (document === null || typeof raw.title !== "string") {
+    return null;
+  }
+  return {
+    title: raw.title,
+    coreRulesVersion: stringOrNull(raw.coreRulesVersion),
+    tournamentRulesVersion: stringOrNull(raw.tournamentRulesVersion),
+    document,
+  };
+}
+
+export const useBoardDraftStore = create<BoardDraftState>()(
+  persist(
+    (set) => ({
+      draft: null,
+      saveDraft: (draft) => set({ draft }),
+      clearDraft: () => set({ draft: null }),
+    }),
+    {
+      name: "openrift-board-state-draft",
+      partialize: (state) => ({ draft: state.draft }),
+      merge: mergeFields<BoardDraftState>({ draft: parseBoardDraft }),
+    },
+  ),
+);

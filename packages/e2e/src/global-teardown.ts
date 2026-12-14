@@ -1,0 +1,60 @@
+import { readFileSync } from "node:fs";
+
+import type { FullConfig } from "@playwright/test";
+
+import { STATE_FILE } from "./helpers/constants.js";
+import { dropTempDb } from "./helpers/db.js";
+
+interface E2eState {
+  tempDbName: string;
+  tempDbUrl: string;
+  databaseUrl: string;
+  apiPid?: number;
+  webPid?: number;
+  proxyPid?: number;
+}
+
+export default async function globalTeardown(_config: FullConfig) {
+  let state: E2eState;
+  try {
+    state = JSON.parse(readFileSync(STATE_FILE, "utf-8"));
+  } catch {
+    console.warn("[e2e] No state file found, skipping cleanup");
+    return;
+  }
+
+  if (state.apiPid) {
+    try {
+      process.kill(state.apiPid, "SIGTERM");
+      console.log(`[e2e] Stopped API server (pid ${state.apiPid})`);
+    } catch {
+      // Process may have already exited
+    }
+  }
+
+  if (state.webPid) {
+    try {
+      process.kill(state.webPid, "SIGTERM");
+      console.log(`[e2e] Stopped web server (pid ${state.webPid})`);
+    } catch {
+      // Process may have already exited
+    }
+  }
+
+  if (state.proxyPid) {
+    try {
+      process.kill(state.proxyPid, "SIGTERM");
+      console.log(`[e2e] Stopped local proxy (pid ${state.proxyPid})`);
+    } catch {
+      // Process may have already exited
+    }
+  }
+
+  console.log(`[e2e] Dropping ${state.tempDbName}...`);
+  await dropTempDb(state.databaseUrl, state.tempDbName);
+
+  // Do NOT delete STATE_FILE: dropping the DB can take long enough that a
+  // fresh global-setup already wrote a new one, and deleting it here would
+  // race that write and break the next auth.setup with ENOENT.
+  console.log("[e2e] Global teardown complete");
+}

@@ -1,0 +1,17 @@
+// 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+import { createFileRoute } from "@tanstack/react-router";
+
+import { AdminPending } from "@/features/admin/components/admin-route-components";
+import { adminUsersQueryOptions } from "@/features/admin/lib/admin-users-queries";
+import { adminOrganizationsQueryOptions } from "@/features/tournaments/lib/organizations-queries";
+import { adminSeoHead } from "@/lib/seo";
+
+export const Route = createFileRoute("/_app/_authenticated/admin/organizations")({
+  head: () => adminSeoHead("Organizations"),
+  loader: ({ context }) =>
+    Promise.all([
+      context.queryClient.query({ ...adminOrganizationsQueryOptions, staleTime: "static" }),
+      context.queryClient.query({ ...adminUsersQueryOptions, staleTime: "static" }),
+    ]),
+  pendingComponent: AdminPending,
+});

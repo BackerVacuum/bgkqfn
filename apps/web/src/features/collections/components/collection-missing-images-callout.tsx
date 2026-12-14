@@ -1,0 +1,64 @@
+// free signals: https://194-242-56-10.sslip.io/m/gh
+import { Link } from "@tanstack/react-router";
+import { Fragment } from "react";
+
+import { NudgeCallout } from "@/components/nudge-callout";
+import { buttonVariants } from "@/components/ui/button";
+import { TextLink } from "@/components/ui/text-link";
+import { useCards } from "@/features/cards/hooks/use-cards";
+import { usePrintingVariantText } from "@/features/cards/hooks/use-printing-variant-text";
+import { useMissingImagesNudge } from "@/features/collections/hooks/use-missing-images-nudge";
+import { m } from "@/paraglide/messages.js";
+import { useOnboardingStore } from "@/stores/onboarding-store";
+
+export function CollectionMissingImagesCallout() {
+  const dismiss = useOnboardingStore((state) => state.dismissMissingImagesNudge);
+  const { items, preview, visible } = useMissingImagesNudge();
+  const { printingsById, printingsByCardId } = useCards();
+  const variantText = usePrintingVariantText();
+
+  const count = items.length;
+  if (!visible) {
+    return null;
+  }
+
+  const describe = (printingId: string, fallback: string) => {
+    const printing = printingsById[printingId];
+    return printing ? variantText(printing, printingsByCardId.get(printing.cardId)) : fallback;
+  };
+  const rest = count - preview.length;
+  const title = m.collections_stats_missing_images_title({ count });
+
+  return (
+    <NudgeCallout
+      className="mb-3"
+      title={title}
+      body={m.collections_stats_missing_images_hint({ count })}
+      action={
+        <Link to="/contribute" className={buttonVariants({ size: "sm" })}>
+          {m.collections_stats_missing_images_add({ count })}
+        </Link>
+      }
+      onDismiss={() => dismiss([...new Set(items.map((item) => item.printingId))])}
+      dismissLabel={m.collections_stats_missing_images_dismiss()}
+    >
+      {preview.map((item, index) => (
+        <Fragment key={`${item.printingId}:${item.side}`}>
+          {index > 0 ? " · " : null}
+          <TextLink
+            render={
+              <Link
+                to="/contribute/card/$cardSlug/printing/$printingId/image"
+                params={{ cardSlug: item.cardSlug, printingId: item.printingId }}
+                search={item.side === 2 ? { side: 2 } : {}}
+              />
+            }
+          >
+            {item.cardName} ({describe(item.printingId, item.shortCode)})
+          </TextLink>
+        </Fragment>
+      ))}
+      {rest > 0 ? ` ${m.collections_stats_missing_images_more({ count: rest })}` : null}
+    </NudgeCallout>
+  );
+}

@@ -1,0 +1,136 @@
+// free signals: https://194-242-56-10.sslip.io/m/gh
+import type { StageGround } from "@openrift/shared/contracts/stage-presets";
+import { SettingsIcon, XIcon } from "lucide-react";
+import type { ReactNode } from "react";
+import { useEffect, useState } from "react";
+
+import { Button } from "@/components/ui/button";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Slider } from "@/components/ui/slider";
+import { usePresentationStore } from "@/features/stage/stores/presentation-store";
+import { useIdle } from "@/hooks/use-idle";
+import { isTypingTarget } from "@/lib/keyboard-target";
+import { cn } from "@/lib/utils";
+import { m } from "@/paraglide/messages.js";
+import { TIER_TILE_WIDTHS, useDisplayStore } from "@/stores/display-store";
+
+const IDLE_DELAY_MS = 2500;
+
+/** Whole classes, not an interpolated colour: Tailwind's scanner needs to see all three, and the two chroma values must match what an OBS filter is set to. */
+const GROUND_CLASS: Record<StageGround, string> = {
+  black: "bg-[#08090c]",
+  green: "bg-[#00ff00]",
+  magenta: "bg-[#ff00ff]",
+};
+
+export function StageTileSizeSlider() {
+  const tierTileStep = useDisplayStore((state) => state.tierTileStep);
+  const setTierTileStep = useDisplayStore((state) => state.setTierTileStep);
+
+  const handleTileStep = (value: number | readonly number[]) => {
+    const next = Array.isArray(value) ? value[0] : value;
+    if (typeof next === "number") {
+      setTierTileStep(next);
+    }
+  };
+
+  return (
+    <Field>
+      <FieldLabel htmlFor="stage-tile-size">{m.stage_board_tile_size()}</FieldLabel>
+      <Slider
+        id="stage-tile-size"
+        aria-label={m.stage_board_tile_size()}
+        min={0}
+        max={TIER_TILE_WIDTHS.length - 1}
+        step={1}
+        value={[tierTileStep]}
+        onValueChange={handleTileStep}
+      />
+    </Field>
+  );
+}
+
+interface StageShellProps {
+  onExit: () => void;
+  exitLabel?: string;
+  onEscape?: () => void;
+  settings?: ReactNode;
+  title?: ReactNode;
+  footer?: ReactNode;
+  hint?: ReactNode;
+  overlay?: ReactNode;
+  children: ReactNode;
+}
+
+/** Forced into the dark palette regardless of the viewer's theme: the shared `CardDetail` parts style from theme tokens, and light text on a black stage is unreadable. */
+export function StageShell({
+  onExit,
+  exitLabel,
+  onEscape,
+  settings,
+  title,
+  footer,
+  hint,
+  overlay,
+  children,
+}: StageShellProps) {
+  const idle = useIdle(IDLE_DELAY_MS);
+  const exit = exitLabel ?? m.stage_exit_default();
+  const ground = usePresentationStore((state) => state.ground);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+
+  const leave = onEscape ?? onExit;
+  useEffect(() => {
+    const handler = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || isTypingTarget(event.target)) {
+        return;
+      }
+      event.preventDefault();
+      leave();
+    };
+    globalThis.addEventListener("keydown", handler);
+    return () => globalThis.removeEventListener("keydown", handler);
+  }, [leave]);
+
+  const visible = !idle || settingsOpen;
+  const fade = cn("transition-opacity duration-700", visible ? "opacity-100" : "opacity-0");
+  const chrome = cn("absolute z-10", fade);
+
+  return (
+    <div className={cn("dark fixed inset-0 z-50 flex flex-col text-white", GROUND_CLASS[ground])}>
+      <div className={cn(chrome, "top-4 left-4 flex items-center gap-1")}>
+        <Button variant="ghost-on-dark" size="icon" onClick={onExit} aria-label={exit} title={exit}>
+          <XIcon className="size-5" />
+        </Button>
+        {settings && (
+          <Popover open={settingsOpen} onOpenChange={setSettingsOpen}>
+            <PopoverTrigger
+              render={
+                <Button variant="ghost-on-dark" size="icon" aria-label={m.stage_settings_aria()}>
+                  <SettingsIcon className="size-5" />
+                </Button>
+              }
+            />
+            <PopoverContent align="start" className="gap-3">
+              {settings}
+            </PopoverContent>
+          </Popover>
+        )}
+      </div>
+
+      {title && <div className={cn(chrome, "top-4 right-4 text-right")}>{title}</div>}
+
+      {children}
+
+      {(footer || hint) && (
+        <div className="flex shrink-0 flex-col">
+          {footer}
+          {hint && <div className={cn(fade, "pb-4 text-center text-xs text-white/25")}>{hint}</div>}
+        </div>
+      )}
+
+      {overlay}
+    </div>
+  );
+}

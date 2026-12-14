@@ -1,0 +1,79 @@
+import { listShareDescription, listShareTitle } from "@openrift/shared/share-titles";
+import type { PublicListDetailResponse } from "@openrift/shared/types/api/list";
+import { createFileRoute, Link, redirect } from "@tanstack/react-router";
+
+import { LinkGoneState } from "@/components/link-gone-state";
+import { RoutePending } from "@/components/route-pending";
+import { buttonVariants } from "@/components/ui/button";
+import { cleanedSearchForRedirect, filterSearchSchema } from "@/features/cards/lib/search-schemas";
+import { publicUserBundleListQueryOptions } from "@/features/groups/lib/user-share-queries";
+import { seoHead } from "@/lib/seo";
+import { notFoundOnSentinel } from "@/lib/server-fns/api-error";
+import { bundleShareImageUrl, shareImageVersion } from "@/lib/share-image";
+import { getSiteUrl } from "@/lib/site-config";
+import { m } from "@/paraglide/messages.js";
+
+interface SharedListHeadData {
+  list: Pick<PublicListDetailResponse["list"], "name" | "intent" | "updatedAt">;
+  owner: Pick<PublicListDetailResponse["owner"], "displayName">;
+}
+
+export const Route = createFileRoute("/_app/users_/share/$token_/lists/$listId")({
+  validateSearch: filterSearchSchema,
+  beforeLoad: ({ search, location, params }) => {
+    const cleaned = cleanedSearchForRedirect(filterSearchSchema, search, location.searchStr, {
+      legacySearchToQ: true,
+    });
+    if (cleaned) {
+      throw redirect({
+        to: "/users/share/$token/lists/$listId",
+        params,
+        search: cleaned,
+        replace: true,
+      });
+    }
+  },
+  head: ({ loaderData, params }) => {
+    const siteUrl = getSiteUrl();
+    const path = `/users/share/${params.token}/lists/${params.listId}`;
+    const data = loaderData as SharedListHeadData | undefined;
+    if (!data) {
+      return seoHead({ siteUrl, title: "Shared list", path, unlisted: true });
+    }
+    const { list, owner } = data;
+    const title = listShareTitle(list.name, list.intent);
+    const description = listShareDescription(list.intent, owner.displayName);
+    // This page is reached via the bundle token, so its preview is the owner's
+    // bundle image; bust it on this list's updates.
+    const ogImage = bundleShareImageUrl(siteUrl, params.token, shareImageVersion(list.updatedAt));
+    return seoHead({ siteUrl, title, description, path, ogImage, unlisted: true });
+  },
+  // Returns only what head reads: loader data is dehydrated beside the query
+  // cache, and returning the whole response would ship it twice.
+  loader: async ({ context, params }): Promise<SharedListHeadData> => {
+    const data = await notFoundOnSentinel(
+      context.queryClient.query({
+        ...publicUserBundleListQueryOptions(params.token, params.listId),
+        staleTime: "static",
+      }),
+    );
+    const { name, intent, updatedAt } = data.list;
+    return { list: { name, intent, updatedAt }, owner: { displayName: data.owner.displayName } };
+  },
+  pendingComponent: BundleListPending,
+  notFoundComponent: () => (
+    <LinkGoneState
+      title={m.common_share_gone_title()}
+      description={m.lists_share_gone_description()}
+      action={
+        <Link to="/cards" className={buttonVariants()}>
+          {m.common_browse_cards()}
+        </Link>
+      }
+    />
+  ),
+});
+
+function BundleListPending() {
+  return <RoutePending className="py-4" bodyClassName="h-96" />;
+}

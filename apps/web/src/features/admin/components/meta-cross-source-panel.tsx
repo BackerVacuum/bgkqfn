@@ -1,0 +1,340 @@
+// 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+import { pluralize } from "@openrift/shared/strings";
+import type { MetaCrossSourceCitation, MetaCrossSourceRow } from "@openrift/shared/types/api/meta";
+import { LinkIcon, UnlinkIcon, UserXIcon } from "lucide-react";
+import { toast } from "sonner";
+
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Empty, EmptyDescription } from "@/components/ui/empty";
+import { RowList, RowListItem } from "@/components/ui/row-list";
+import { Skeleton } from "@/components/ui/skeleton";
+import { MetaProviderBadge } from "@/features/admin/components/meta-overview-shared";
+import { PlayerSuggestionRow, rankLabel } from "@/features/admin/components/meta-review-shared";
+import { MetaStandingsRowPicker } from "@/features/admin/components/meta-standings-row-picker";
+import {
+  useLinkMetaCrossSourcePlayers,
+  useMetaCrossSourceReview,
+  useSetMetaSourceContributes,
+  useUnlinkMetaCrossSourcePlayer,
+} from "@/features/admin/hooks/use-admin-meta-overlays";
+import { crossSourceAutoLinks, crossSourceProgress } from "@/features/meta/lib/meta-cross-source";
+import { runReportedMutation } from "@/lib/run-reported-mutation";
+
+function StateBadge({ row }: { row: MetaCrossSourceRow }) {
+  if (row.state === "linked") {
+    return <Badge>linked</Badge>;
+  }
+  if (row.state === "distinct") {
+    return <Badge variant="outline">its own row</Badge>;
+  }
+  return <Badge variant="warning">unreviewed</Badge>;
+}
+
+function SourceHeader({
+  source,
+  rows,
+  busy,
+}: {
+  source: MetaCrossSourceCitation;
+  rows: readonly MetaCrossSourceRow[];
+  busy: boolean;
+}) {
+  const progress = crossSourceProgress(rows, source.provider);
+  const contributes = useSetMetaSourceContributes();
+
+  async function toggle(): Promise<void> {
+    if (
+      !(await runReportedMutation(() =>
+        contributes.mutateAsync({ id: source.id, contributes: !source.contributes }),
+      ))
+    ) {
+      return;
+    }
+    toast.success(
+      source.contributes
+        ? "Cited only now. The published event is rebuilt from its sources."
+        : "This source now feeds standings. The published event is rebuilt from its sources.",
+    );
+  }
+
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <MetaProviderBadge provider={source.provider} />
+      {source.contributes ? (
+        <Badge variant="success">read</Badge>
+      ) : (
+        <Badge variant="neutral">cited only</Badge>
+      )}
+      {!source.contributes && (
+        <span className="text-muted-foreground tabular-nums">
+          {progress.linked} linked, {progress.distinct} on their own, {progress.unreviewed} left
+        </span>
+      )}
+      <Button
+        size="sm"
+        variant={source.contributes ? "outline" : "default"}
+        className="ml-auto"
+        disabled={busy || (!source.contributes && progress.unreviewed > 0)}
+        pending={contributes.isPending}
+        onClick={() => {
+          void toggle();
+        }}
+      >
+        {source.contributes ? "Stop reading this source" : "Let this source contribute"}
+      </Button>
+    </div>
+  );
+}
+
+function EntryRow({
+  metaEventId,
+  row,
+  busy,
+  onLink,
+  onUnlink,
+}: {
+  metaEventId: string;
+  row: MetaCrossSourceRow;
+  busy: boolean;
+  onLink: (row: MetaCrossSourceRow, metaEventPlayerId: string | null, name: string) => void;
+  onUnlink: (row: MetaCrossSourceRow) => void;
+}) {
+  const current = row.suggestions.find((suggestion) => suggestion.isCurrent);
+
+  return (
+    <RowListItem className="flex-col items-stretch gap-1">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-muted-foreground w-8 shrink-0 tabular-nums">
+          {rankLabel(row.rank, false)}
+        </span>
+        <span className="font-medium">{row.playerName}</span>
+        {row.legendName !== null && <span className="text-muted-foreground">{row.legendName}</span>}
+        {row.hasDeck && <Badge variant="outline">deck</Badge>}
+        <StateBadge row={row} />
+        {current !== undefined && (
+          <span className="text-muted-foreground">
+            → {rankLabel(current.rank, current.rankIsTier)} {current.playerName}
+          </span>
+        )}
+        {row.state !== "unreviewed" && (
+          <Button
+            size="sm"
+            variant="ghost"
+            className="ml-auto"
+            disabled={busy}
+            onClick={() => {
+              onUnlink(row);
+            }}
+          >
+            <UnlinkIcon />
+            Undo
+          </Button>
+        )}
+      </div>
+
+      {row.state === "unreviewed" && (
+        <div className="space-y-1 pl-10">
+          {row.suggestions.length === 0 && (
+            <p className="text-muted-foreground">
+              No live row shares this name or this finish, so this is most likely someone the other
+              source never listed.
+            </p>
+          )}
+          {row.suggestions.map((suggestion) => (
+            <PlayerSuggestionRow
+              key={suggestion.metaEventPlayerId}
+              suggestion={suggestion}
+              exact={suggestion.isExact}
+            >
+              <Button
+                size="sm"
+                variant={suggestion.isExact ? "default" : "outline"}
+                className="ml-auto"
+                disabled={busy}
+                onClick={() => {
+                  onLink(row, suggestion.metaEventPlayerId, suggestion.playerName);
+                }}
+              >
+                <LinkIcon />
+                Same player
+              </Button>
+            </PlayerSuggestionRow>
+          ))}
+          <div className="flex flex-wrap items-center gap-2">
+            <MetaStandingsRowPicker
+              metaEventId={metaEventId}
+              currentPlayerId={null}
+              disabled={busy}
+              onPick={(metaEventPlayerId, playerName) => {
+                onLink(row, metaEventPlayerId, playerName);
+              }}
+            />
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() => {
+                onLink(row, null, row.playerName);
+              }}
+            >
+              <UserXIcon />
+              Not in this event yet
+            </Button>
+          </div>
+        </div>
+      )}
+    </RowListItem>
+  );
+}
+
+export function MetaCrossSourcePanel({
+  metaEventId,
+  enabled,
+}: {
+  metaEventId: string;
+  enabled: boolean;
+}) {
+  const { data, isPending, isError } = useMetaCrossSourceReview(metaEventId, enabled);
+  const link = useLinkMetaCrossSourcePlayers();
+  const unlink = useUnlinkMetaCrossSourcePlayer();
+  const busy = link.isPending || unlink.isPending;
+
+  async function handleLink(
+    row: MetaCrossSourceRow,
+    metaEventPlayerId: string | null,
+    name: string,
+  ): Promise<void> {
+    if (
+      !(await runReportedMutation(() =>
+        link.mutateAsync({
+          id: metaEventId,
+          links: [
+            {
+              provider: row.provider,
+              sourceIdentity: row.sourceIdentity,
+              metaEventPlayerId,
+            },
+          ],
+        }),
+      ))
+    ) {
+      return;
+    }
+    toast.success(
+      metaEventPlayerId === null ? `${name} will get their own row.` : `Linked to ${name}.`,
+    );
+  }
+
+  async function handleUnlink(row: MetaCrossSourceRow): Promise<void> {
+    if (
+      !(await runReportedMutation(() =>
+        unlink.mutateAsync({
+          id: metaEventId,
+          provider: row.provider,
+          sourceIdentity: row.sourceIdentity,
+        }),
+      ))
+    ) {
+      return;
+    }
+    toast.success(`${row.playerName} is unreviewed again.`);
+  }
+
+  async function handleAutoLink(): Promise<void> {
+    const picks = crossSourceAutoLinks(data?.rows ?? []);
+    if (picks.length === 0) {
+      return;
+    }
+    if (
+      !(await runReportedMutation(() =>
+        link.mutateAsync({
+          id: metaEventId,
+          links: picks.map((pick) => ({
+            provider: pick.provider,
+            sourceIdentity: pick.sourceIdentity,
+            metaEventPlayerId: pick.metaEventPlayerId,
+          })),
+        }),
+      ))
+    ) {
+      return;
+    }
+    toast.success(`Linked ${picks.length} exact ${pluralize(picks.length, "match", "matches")}.`);
+  }
+
+  if (isError) {
+    return (
+      <Alert variant="destructive">
+        <AlertDescription>The cross-source review could not be loaded.</AlertDescription>
+      </Alert>
+    );
+  }
+  if (isPending || data === undefined) {
+    return <Skeleton className="h-40 w-full" />;
+  }
+
+  if (data.sources.length === 0) {
+    return (
+      <Empty>
+        <EmptyDescription>No mirrored source is linked to this event.</EmptyDescription>
+      </Empty>
+    );
+  }
+
+  const autoLinks = crossSourceAutoLinks(data.rows);
+
+  return (
+    <div className="space-y-3">
+      <p className="text-muted-foreground">
+        A second source is cited without feeding standings until every entry below is matched to a
+        published row. Then it can add what the first source lacks, such as decklists, legends and
+        records.
+      </p>
+
+      {data.sources.map((source) => (
+        <SourceHeader key={source.id} source={source} rows={data.rows} busy={busy} />
+      ))}
+
+      {data.rows.length === 0 && (
+        <Empty>
+          <EmptyDescription>
+            Every source linked to this event is read. There is nothing to match across.
+          </EmptyDescription>
+        </Empty>
+      )}
+
+      {autoLinks.length > 0 && (
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={busy}
+          onClick={() => {
+            void handleAutoLink();
+          }}
+        >
+          <LinkIcon />
+          Link {autoLinks.length} exact {pluralize(autoLinks.length, "match", "matches")}
+        </Button>
+      )}
+
+      <RowList>
+        {data.rows.map((row) => (
+          <EntryRow
+            key={`${row.provider}:${row.sourceIdentity}`}
+            metaEventId={metaEventId}
+            row={row}
+            busy={busy}
+            onLink={(target, metaEventPlayerId, name) => {
+              void handleLink(target, metaEventPlayerId, name);
+            }}
+            onUnlink={(target) => {
+              void handleUnlink(target);
+            }}
+          />
+        ))}
+      </RowList>
+    </div>
+  );
+}

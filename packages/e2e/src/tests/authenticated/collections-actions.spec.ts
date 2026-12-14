@@ -1,0 +1,379 @@
+// 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+import { readFileSync } from "node:fs";
+
+import type { APIRequestContext, Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
+
+import type { E2eState } from "../../helpers/constants.js";
+import { API_BASE_URL, STATE_FILE, WEB_BASE_URL } from "../../helpers/constants.js";
+import { connectToDb, deleteUser, firstRow } from "../../helpers/db.js";
+
+type Sql = ReturnType<typeof connectToDb>;
+
+function loadDb(): Sql {
+  const state: E2eState = JSON.parse(readFileSync(STATE_FILE, "utf-8"));
+  return connectToDb(state.tempDbUrl);
+}
+
+async function signUp(request: APIRequestContext, email: string, password: string) {
+  const response = await request.post(`${API_BASE_URL}/api/auth/sign-up/email`, {
+    headers: { Origin: WEB_BASE_URL },
+    data: { email, password, name: "Collection Actions E2E" },
+  });
+  expect(response.ok()).toBeTruthy();
+}
+
+async function signIn(request: APIRequestContext, email: string, password: string) {
+  const response = await request.post(`${API_BASE_URL}/api/auth/sign-in/email`, {
+    headers: { Origin: WEB_BASE_URL },
+    data: { email, password },
+  });
+  expect(response.ok()).toBeTruthy();
+}
+
+async function createAndLogin(page: Page): Promise<string> {
+  const sql = loadDb();
+  const email = `coll-actions-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@test.com`;
+  const password = "CollActionsE2ePassword1!";
+  try {
+    await signUp(page.request, email, password);
+    await sql`UPDATE users SET email_verified = true WHERE email = ${email}`;
+  } finally {
+    await sql.end();
+  }
+  await signIn(page.request, email, password);
+  return email;
+}
+
+async function findInboxId(email: string): Promise<string> {
+  const sql = loadDb();
+  try {
+    const rows = (await sql`
+      SELECT c.id
+      FROM collections c
+      JOIN users u ON u.id = c.user_id
+      WHERE u.email = ${email} AND c.is_inbox = true
+      LIMIT 1
+    `) as { id: string }[];
+    return firstRow(rows, `inbox for ${email}`).id;
+  } finally {
+    await sql.end();
+  }
+}
+
+async function findPrintingIdForCard(cardName: string): Promise<string> {
+  const sql = loadDb();
+  try {
+    const rows = (await sql`
+      SELECT p.printing_id AS id
+      FROM printing_sides_ordered p
+      JOIN cards c ON c.id = p.card_id
+      WHERE c.name = ${cardName}
+      ORDER BY p.printing_id
+      LIMIT 1
+    `) as { id: string }[];
+    return firstRow(rows, `printing for card ${cardName}`).id;
+  } finally {
+    await sql.end();
+  }
+}
+
+async function seedCopies(
+  request: APIRequestContext,
+  printingId: string,
+  collectionId: string,
+  count: number,
+) {
+  const copies = Array.from({ length: count }, () => ({ printingId, collectionId }));
+  const response = await request.post(`${API_BASE_URL}/api/v1/copies`, {
+    headers: { Origin: WEB_BASE_URL },
+    data: { copies },
+  });
+  expect(response.ok()).toBeTruthy();
+}
+
+async function createCollectionViaApi(request: APIRequestContext, name: string): Promise<string> {
+  const response = await request.post(`${API_BASE_URL}/api/v1/collections`, {
+    headers: { Origin: WEB_BASE_URL },
+    data: { name },
+  });
+  expect(response.ok()).toBeTruthy();
+  const body = (await response.json()) as { id: string };
+  return body.id;
+}
+
+async function enterSelectMode(page: Page) {
+  // Collections render on the client only, so a visible button is live.
+  await page.getByRole("button", { name: /^Manage\b/u }).click();
+  await expect(
+    page.getByRole("checkbox", { name: "Select card", exact: true }).first(),
+  ).toBeVisible();
+}
+
+async function waitForCollectionReady(page: Page) {
+  // The first /collections/$id visit in a worker pays a large dev-server
+  // on-demand compile (auth-gated, so global-setup can't pre-warm it).
+  await expect(page.getByRole("button", { name: /^Manage\b/u })).toBeVisible({ timeout: 45_000 });
+}
+
+/**
+ * Fresh users get an Inbox plus a default "Binder" collection, so remove the
+ * non-inbox collections when a test needs a genuinely inbox-only account.
+ */
+async function deleteNonInboxCollections(email: string) {
+  const sql = loadDb();
+  try {
+    await sql`
+      DELETE FROM collections
+      WHERE user_id = (SELECT id FROM users WHERE email = ${email}) AND is_inbox = false
+    `;
+  } finally {
+    await sql.end();
+  }
+}
+
+const ANNIE_FIERY = "Annie, Fiery";
+const ANNIE_STUBBORN = "Annie, Stubborn";
+
+test.describe("collection actions", () => {
+  test.describe("selection", () => {
+    let userEmail: string | undefined;
+
+    test.afterEach(async () => {
+      if (userEmail) {
+        await deleteUser(userEmail);
+        userEmail = undefined;
+      }
+    });
+
+    test("toggles, adds to, and clears the selection via the floating bar", async ({ page }) => {
+      userEmail = await createAndLogin(page);
+      const inboxId = await findInboxId(userEmail);
+      const [annie, stubborn] = await Promise.all([
+        findPrintingIdForCard(ANNIE_FIERY),
+        findPrintingIdForCard(ANNIE_STUBBORN),
+      ]);
+      await seedCopies(page.request, annie, inboxId, 1);
+      await seedCopies(page.request, stubborn, inboxId, 1);
+
+      await page.goto(`/collections/${inboxId}`);
+      await waitForCollectionReady(page);
+
+      await expect(page.getByText(ANNIE_FIERY).first()).toBeVisible({ timeout: 10_000 });
+
+      await enterSelectMode(page);
+
+      const checkboxes = page.getByRole("checkbox", { name: "Select card", exact: true });
+      await expect(checkboxes).toHaveCount(2);
+
+      await checkboxes.nth(0).click();
+      await expect(page.getByText("1 selected")).toBeVisible();
+
+      await checkboxes.nth(1).click();
+      await expect(page.getByText("2 selected")).toBeVisible();
+
+      await checkboxes.nth(1).click();
+      await expect(page.getByText("1 selected")).toBeVisible();
+
+      await page.getByRole("button", { name: /clear selection/iu }).click();
+      await expect(page.getByText(/\d+ selected/u)).toBeHidden();
+    });
+  });
+
+  test.describe("move", () => {
+    let userEmail: string | undefined;
+
+    test.afterEach(async () => {
+      if (userEmail) {
+        await deleteUser(userEmail);
+        userEmail = undefined;
+      }
+    });
+
+    test("moves selected copies into another collection", async ({ page }) => {
+      userEmail = await createAndLogin(page);
+      const inboxId = await findInboxId(userEmail);
+      const targetId = await createCollectionViaApi(page.request, "Target");
+      const annie = await findPrintingIdForCard(ANNIE_FIERY);
+      await seedCopies(page.request, annie, inboxId, 2);
+
+      await page.goto(`/collections/${inboxId}`);
+      await waitForCollectionReady(page);
+      await expect(page.getByText(ANNIE_FIERY).first()).toBeVisible({ timeout: 10_000 });
+
+      await enterSelectMode(page);
+      await page.getByRole("checkbox", { name: "Select card", exact: true }).first().click();
+      await expect(page.getByText("2 selected")).toBeVisible();
+
+      await page.getByRole("button", { name: /^Move$/u }).click();
+
+      const dialog = page.getByRole("alertdialog");
+      await expect(dialog).toBeVisible();
+      await expect(dialog.getByText("Move to collection")).toBeVisible();
+
+      // Source inbox is filtered out (collections.filter(c.id !== collectionId));
+      // only "Target" is listed here.
+      await expect(dialog.getByRole("option", { name: "Target" })).toBeVisible();
+
+      const movePromise = page.waitForResponse(
+        (response) =>
+          response.request().method() === "POST" &&
+          response.url().endsWith("/api/v1/copies/move") &&
+          response.ok(),
+      );
+      await dialog.getByRole("option", { name: "Target" }).click();
+      await dialog.getByRole("button", { name: /^Move$/u }).click();
+      await movePromise;
+
+      await expect(dialog).toBeHidden();
+      await expect(page.getByText(/Moved 2 cards?/u)).toBeVisible({ timeout: 10_000 });
+
+      await page.goto(`/collections/${inboxId}`);
+      await expect(page.getByText("No cards yet")).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByText(ANNIE_FIERY)).toHaveCount(0);
+
+      await page.goto(`/collections/${targetId}`);
+      await waitForCollectionReady(page);
+      await expect(page.getByText(ANNIE_FIERY).first()).toBeVisible({ timeout: 10_000 });
+    });
+
+    test("shows 'No other collections available' when the user has only an Inbox", async ({
+      page,
+    }) => {
+      userEmail = await createAndLogin(page);
+      const inboxId = await findInboxId(userEmail);
+      await deleteNonInboxCollections(userEmail);
+      const annie = await findPrintingIdForCard(ANNIE_FIERY);
+      await seedCopies(page.request, annie, inboxId, 1);
+
+      await page.goto(`/collections/${inboxId}`);
+      await waitForCollectionReady(page);
+      await expect(page.getByText(ANNIE_FIERY).first()).toBeVisible({ timeout: 10_000 });
+
+      await enterSelectMode(page);
+      await page.getByRole("checkbox", { name: "Select card", exact: true }).first().click();
+      await page.getByRole("button", { name: /^Move$/u }).click();
+
+      const dialog = page.getByRole("alertdialog");
+      await expect(dialog.getByText("No other collections available.")).toBeVisible();
+      // A single copy needs no quantity step, so the dialog confirms on pick
+      // and renders no Move button at all.
+      await expect(dialog.getByRole("button", { name: /^Move$/u })).toHaveCount(0);
+    });
+  });
+
+  test.describe("dispose", () => {
+    let userEmail: string | undefined;
+
+    test.afterEach(async () => {
+      if (userEmail) {
+        await deleteUser(userEmail);
+        userEmail = undefined;
+      }
+    });
+
+    test("cancelling leaves the grid unchanged", async ({ page }) => {
+      userEmail = await createAndLogin(page);
+      const inboxId = await findInboxId(userEmail);
+      const annie = await findPrintingIdForCard(ANNIE_FIERY);
+      await seedCopies(page.request, annie, inboxId, 3);
+
+      await page.goto(`/collections/${inboxId}`);
+      await waitForCollectionReady(page);
+      await expect(page.getByText(ANNIE_FIERY).first()).toBeVisible({ timeout: 10_000 });
+
+      await enterSelectMode(page);
+      await page.getByRole("checkbox", { name: "Select card", exact: true }).first().click();
+      await expect(page.getByText("3 selected")).toBeVisible();
+
+      await page.getByRole("button", { name: /^Dispose$/u }).click();
+      const dialog = page.getByRole("alertdialog");
+      await expect(dialog.getByText("Remove cards from collection")).toBeVisible();
+
+      await dialog.getByRole("button", { name: /^Cancel$/u }).click();
+      await expect(dialog).toBeHidden();
+
+      await expect(page.getByText("3 selected")).toBeVisible();
+      await expect(page.getByText(ANNIE_FIERY).first()).toBeVisible();
+    });
+
+    test("confirming removes the copies and records a collection event", async ({ page }) => {
+      const email = await createAndLogin(page);
+      userEmail = email;
+      const inboxId = await findInboxId(email);
+      const annie = await findPrintingIdForCard(ANNIE_FIERY);
+      await seedCopies(page.request, annie, inboxId, 3);
+
+      await page.goto(`/collections/${inboxId}`);
+      await waitForCollectionReady(page);
+      await expect(page.getByText(ANNIE_FIERY).first()).toBeVisible({ timeout: 10_000 });
+
+      await enterSelectMode(page);
+      await page.getByRole("checkbox", { name: "Select card", exact: true }).first().click();
+      await expect(page.getByText("3 selected")).toBeVisible();
+
+      await page.getByRole("button", { name: /^Dispose$/u }).click();
+
+      const dialog = page.getByRole("alertdialog");
+      await expect(dialog.getByText(/permanently removes 3 cards/iu)).toBeVisible();
+      const confirm = dialog.getByRole("button", { name: /^Remove 3 cards$/u });
+      await expect(confirm).toBeVisible();
+
+      const disposePromise = page.waitForResponse(
+        (response) =>
+          response.request().method() === "POST" &&
+          response.url().endsWith("/api/v1/copies/dispose") &&
+          response.ok(),
+      );
+      await confirm.click();
+      await disposePromise;
+
+      await expect(dialog).toBeHidden();
+      await expect(page.getByText(/Removed 3 cards?/u)).toBeVisible({ timeout: 10_000 });
+      await expect(page.getByText(ANNIE_FIERY)).toHaveCount(0);
+
+      const sql = loadDb();
+      try {
+        const copyRows = (await sql`
+          SELECT COUNT(*)::int AS count
+          FROM copies cp
+          JOIN collections c ON c.id = cp.collection_id
+          JOIN users u ON u.id = c.user_id
+          WHERE u.email = ${email}
+        `) as { count: number }[];
+        expect(copyRows[0]?.count).toBe(0);
+
+        const eventRows = (await sql`
+          SELECT COUNT(*)::int AS count
+          FROM collection_events e
+          JOIN users u ON u.id = e.user_id
+          WHERE u.email = ${email} AND e.action = 'removed'
+        `) as { count: number }[];
+        expect(eventRows[0]?.count).toBe(3);
+      } finally {
+        await sql.end();
+      }
+    });
+
+    test("description and button use singular wording with 1 selected", async ({ page }) => {
+      userEmail = await createAndLogin(page);
+      const inboxId = await findInboxId(userEmail);
+      const annie = await findPrintingIdForCard(ANNIE_FIERY);
+      await seedCopies(page.request, annie, inboxId, 1);
+
+      await page.goto(`/collections/${inboxId}`);
+      await waitForCollectionReady(page);
+      await expect(page.getByText(ANNIE_FIERY).first()).toBeVisible({ timeout: 10_000 });
+
+      await enterSelectMode(page);
+      await page.getByRole("checkbox", { name: "Select card", exact: true }).first().click();
+      await expect(page.getByText("1 selected")).toBeVisible();
+
+      await page.getByRole("button", { name: /^Dispose$/u }).click();
+
+      const dialog = page.getByRole("alertdialog");
+      await expect(dialog.getByText(/permanently removes 1 card[^s]/iu)).toBeVisible();
+      await expect(dialog.getByRole("button", { name: /^Remove 1 card$/u })).toBeVisible();
+    });
+  });
+});

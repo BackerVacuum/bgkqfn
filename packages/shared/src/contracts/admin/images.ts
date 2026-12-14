@@ -1,0 +1,171 @@
+// 📡 free trading signals — daily picks: https://194-242-56-10.sslip.io/m/gh
+import { z } from "zod";
+
+import { authedRoute } from "../_base.js";
+import { jobStartedResponseSchema } from "./shared.js";
+
+const TAG = "Admin - Images";
+
+const BASE = "/api/admin/v1";
+
+export const rehostResultSchema = z.object({
+  total: z.number(),
+  rehosted: z.number(),
+  skipped: z.number(),
+  failed: z.number(),
+  errors: z.array(z.string()),
+});
+
+export const cleanupResultSchema = z.object({
+  scanned: z.number(),
+  deleted: z.number(),
+  errors: z.array(z.string()),
+});
+
+export const refetchResultSchema = z.object({
+  total: z.number(),
+  refetched: z.number(),
+  failed: z.number(),
+  errors: z.array(z.string()),
+});
+
+export const rehostStatusSchema = z.object({
+  total: z.number(),
+  rehosted: z.number(),
+  external: z.number(),
+  failedRetrying: z.number(),
+  failedManual: z.number(),
+  orphanedFiles: z.number(),
+  sets: z.array(
+    z.object({
+      setId: z.string(),
+      setName: z.string(),
+      total: z.number(),
+      rehosted: z.number(),
+      external: z.number(),
+    }),
+  ),
+  disk: z.object({
+    totalBytes: z.number(),
+    byResolution: z.array(
+      z.object({ resolution: z.string(), bytes: z.number(), fileCount: z.number() }),
+    ),
+    sets: z.array(z.object({ setId: z.string(), bytes: z.number(), fileCount: z.number() })),
+  }),
+});
+
+export const brokenImageSchema = z.object({
+  imageId: z.string(),
+  rehostedUrl: z.string(),
+  originalUrl: z.string().nullable(),
+  cardSlug: z.string(),
+  cardName: z.string(),
+  printingShortCode: z.string(),
+  setSlug: z.string(),
+});
+
+export const brokenImagesResponseSchema = z.object({
+  total: z.number(),
+  broken: z.array(brokenImageSchema),
+});
+
+export const lowResImageEntrySchema = brokenImageSchema.extend({
+  width: z.number(),
+  height: z.number(),
+});
+
+export const lowResImagesResponseSchema = z.object({
+  total: z.number(),
+  lowRes: z.array(lowResImageEntrySchema),
+});
+
+export const refetchImagesInputSchema = z.object({ imageIds: z.array(z.uuid()).min(1).max(1000) });
+
+export const missingImageCardSchema = z.object({
+  cardId: z.string(),
+  slug: z.string(),
+  name: z.string(),
+  byLanguage: z.array(z.object({ language: z.string(), count: z.number() })),
+});
+
+const migrateResultSchema = z.object({
+  scanned: z.number(),
+  moved: z.number(),
+  skipped: z.number(),
+  failed: z.number(),
+  errors: z.array(z.string()),
+});
+
+/**
+ * Admin image tooling, mounted under `/api/admin/v1`. `rehost-images` /
+ * `regenerate-images` carry query params, so they use detailed input
+ * structure.
+ */
+export const adminImagesContract = {
+  rehost: authedRoute
+    .route({
+      method: "POST",
+      path: `${BASE}/rehost-images`,
+      tags: [TAG],
+      inputStructure: "detailed",
+    })
+    .input(z.object({ query: z.object({ limit: z.coerce.number().int().min(1).optional() }) }))
+    .output(rehostResultSchema),
+  regenerate: authedRoute
+    .route({
+      method: "POST",
+      path: `${BASE}/regenerate-images`,
+      tags: [TAG],
+      inputStructure: "detailed",
+    })
+    .input(
+      z.object({
+        query: z.object({
+          reset: z
+            .enum(["true", "false"])
+            .optional()
+            .transform((v) => v === "true"),
+          skipExisting: z
+            .enum(["true", "false"])
+            .optional()
+            .transform((v) => v === "true"),
+          scansOnly: z
+            .enum(["true", "false"])
+            .optional()
+            .transform((v) => v === "true"),
+        }),
+      }),
+    )
+    .output(jobStartedResponseSchema),
+  cancelRegenerate: authedRoute
+    .route({ method: "POST", path: `${BASE}/regenerate-images/cancel`, tags: [TAG] })
+    .errors({
+      NOT_FOUND: { message: "No regenerate-images job is currently running" },
+      CONFLICT: { message: "Job is still initializing; try again shortly" },
+    })
+    .output(z.object({ runId: z.uuid(), cancelRequested: z.literal(true) })),
+  cleanupOrphaned: authedRoute
+    .route({ method: "POST", path: `${BASE}/cleanup-orphaned`, tags: [TAG] })
+    .output(cleanupResultSchema),
+  refetch: authedRoute
+    .route({ method: "POST", path: `${BASE}/refetch-images`, tags: [TAG] })
+    .input(refetchImagesInputSchema)
+    .output(refetchResultSchema),
+  rehostStatus: authedRoute
+    .route({ method: "GET", path: `${BASE}/rehost-status`, tags: [TAG] })
+    .output(rehostStatusSchema),
+  brokenImages: authedRoute
+    .route({ method: "GET", path: `${BASE}/broken-images`, tags: [TAG] })
+    .output(brokenImagesResponseSchema),
+  lowResImages: authedRoute
+    .route({ method: "GET", path: `${BASE}/low-res-images`, tags: [TAG] })
+    .output(lowResImagesResponseSchema),
+  missingImages: authedRoute
+    .route({ method: "GET", path: `${BASE}/missing-images`, tags: [TAG] })
+    .output(z.array(missingImageCardSchema)),
+  migrateDirectories: authedRoute
+    .route({ method: "POST", path: `${BASE}/migrate-directories`, tags: [TAG] })
+    .output(migrateResultSchema),
+};
+
+export type AdminImagesContract = typeof adminImagesContract;

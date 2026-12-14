@@ -1,0 +1,53 @@
+// 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+// oxlint-disable-next-line import/no-unassigned-import -- side-effect import that registers jest-dom matchers
+import "@testing-library/jest-dom/vitest";
+import { cleanup } from "@testing-library/react";
+import { afterEach } from "vitest";
+
+// jsdom doesn't implement ResizeObserver; components that observe layout
+// rely on it. A no-op stub is enough for tests that don't measure layout.
+globalThis.ResizeObserver ??= class {
+  observe(): void {
+    // no-op
+  }
+  unobserve(): void {
+    // no-op
+  }
+  disconnect(): void {
+    // no-op
+  }
+};
+
+// jsdom doesn't implement Element.scrollIntoView, which the rules anchor
+// handler calls after revealing a hidden rule.
+if (globalThis.Element && !globalThis.Element.prototype.scrollIntoView) {
+  globalThis.Element.prototype.scrollIntoView = () => {
+    // no-op
+  };
+}
+
+// jsdom doesn't implement Element.getAnimations; BaseUI's ScrollArea polls
+// it on a teardown timer and throws otherwise.
+if (
+  globalThis.Element &&
+  (globalThis.Element.prototype as { getAnimations?: () => unknown[] }).getAnimations === undefined
+) {
+  (globalThis.Element.prototype as { getAnimations?: () => unknown[] }).getAnimations = () => [];
+}
+
+// jsdom doesn't implement Document.elementFromPoint; input-otp polls it on
+// a timer and throws otherwise.
+interface PartialElementFromPoint {
+  elementFromPoint?: (x: number, y: number) => Element | null;
+}
+
+if (
+  globalThis.Document &&
+  (globalThis.Document.prototype as PartialElementFromPoint).elementFromPoint === undefined
+) {
+  (globalThis.Document.prototype as PartialElementFromPoint).elementFromPoint = () => null;
+}
+
+afterEach(() => {
+  cleanup();
+});

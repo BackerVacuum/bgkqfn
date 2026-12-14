@@ -1,0 +1,84 @@
+// 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+import type { OverlayBoardDirection } from "@openrift/shared/contracts/overlay";
+import type { TierRow } from "@openrift/shared/types/api/tier-list";
+import { useEffect } from "react";
+
+import {
+  useOverlayChannel,
+  usePushOverlayCard,
+  useSetOverlayHidden,
+} from "@/features/stage/hooks/use-overlay";
+import { useOverlayBoardSync } from "@/features/stage/hooks/use-overlay-board-sync";
+import { resolvePresentationKey } from "@/features/stage/lib/presentation-keys";
+import { isTypingTarget } from "@/lib/keyboard-target";
+
+/** Mounted only while signed in: the push mutation needs a session, and the stage runs signed out. */
+export function StageOverlayPushKey({ printingId }: { printingId: string }) {
+  const pushCard = usePushOverlayCard();
+  const mutate = pushCard.mutate;
+
+  useEffect(() => {
+    const handler = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || isTypingTarget(event.target)) {
+        return;
+      }
+      if (resolvePresentationKey(event) !== "push") {
+        return;
+      }
+      event.preventDefault();
+      mutate({ printingId });
+    };
+    globalThis.addEventListener("keydown", handler);
+    return () => globalThis.removeEventListener("keydown", handler);
+  }, [mutate, printingId]);
+
+  return null;
+}
+
+export function StageOverlayHideKey() {
+  const { data: channel } = useOverlayChannel();
+  const setHidden = useSetOverlayHidden();
+  const mutate = setHidden.mutate;
+  const hidden = channel?.payload.hidden;
+
+  useEffect(() => {
+    if (hidden === undefined) {
+      return;
+    }
+    const handler = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || isTypingTarget(event.target)) {
+        return;
+      }
+      if (resolvePresentationKey(event) !== "toggleHidden") {
+        return;
+      }
+      event.preventDefault();
+      mutate({ hidden: !hidden });
+    };
+    globalThis.addEventListener("keydown", handler);
+    return () => globalThis.removeEventListener("keydown", handler);
+  }, [mutate, hidden]);
+
+  return null;
+}
+
+export interface StageObsBoard {
+  title: string;
+  tiers: readonly TierRow[];
+  direction: OverlayBoardDirection;
+  revealCount: number;
+}
+
+/** Mounted only while signed in: the channel mutation needs a session. */
+export function StageObsBoardSync({
+  board,
+  enabled,
+  paused,
+}: {
+  board: StageObsBoard;
+  enabled: boolean;
+  paused: boolean;
+}) {
+  useOverlayBoardSync({ enabled, paused, ...board });
+  return null;
+}

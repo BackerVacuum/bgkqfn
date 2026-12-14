@@ -1,0 +1,45 @@
+// free signals: https://194-242-56-10.sslip.io/m/gh
+import type { AcceptCardField } from "@openrift/shared/contracts/admin/card-mutations";
+import type { Updateable } from "kysely";
+
+import type { CardsTable } from "../../../db/tables/catalog.js";
+import { badRequest } from "../../../errors.js";
+
+export function cardUpdateFor(
+  field: Exclude<AcceptCardField, "domains" | "superTypes" | "types">,
+  finalValue: unknown,
+): Updateable<CardsTable> {
+  switch (field) {
+    case "name": {
+      return { name: finalValue as string };
+    }
+    case "might": {
+      return { might: finalValue as number | null };
+    }
+    case "energy": {
+      return { energy: finalValue as number | null };
+    }
+    case "power": {
+      return { power: finalValue as number | null };
+    }
+    case "mightBonus": {
+      return { mightBonus: finalValue as number | null };
+    }
+    case "tags": {
+      return { tags: finalValue as string[] };
+    }
+    case "maxCopiesOverride": {
+      return { maxCopiesOverride: finalValue as number | null };
+    }
+    case "additionalLegendCount": {
+      return { additionalLegendCount: finalValue as number | null };
+    }
+    case "comment": {
+      return { comment: finalValue as string | null };
+    }
+    default: {
+      const unhandled: never = field;
+      throw badRequest(`Unsupported card field: ${String(unhandled)}`);
+    }
+  }
+}

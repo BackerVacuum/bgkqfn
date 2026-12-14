@@ -1,0 +1,37 @@
+// free signals: https://194-242-56-10.sslip.io/m/gh
+import { create } from "zustand";
+import { persist } from "zustand/middleware";
+
+import type { TradeAddTarget } from "@/features/groups/lib/trade-add-target";
+import { mergeFields } from "@/lib/persist-merge";
+
+function parseTarget(value: unknown): TradeAddTarget | null {
+  if (typeof value !== "object" || value === null) {
+    return null;
+  }
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.id === "string" && typeof raw.name === "string") {
+    return { id: raw.id, name: raw.name };
+  }
+  return null;
+}
+
+interface TradeAddTargetState {
+  /** `null` means the inbox. Name rides along so the button can label itself before the query resolves. */
+  target: TradeAddTarget | null;
+  setTarget: (value: TradeAddTarget | null) => void;
+}
+
+export const useTradeAddTargetStore = create<TradeAddTargetState>()(
+  persist(
+    (set) => ({
+      target: null,
+      setTarget: (value) => set({ target: value }),
+    }),
+    {
+      name: "openrift-trade-add-target",
+      partialize: (state) => ({ target: state.target }),
+      merge: mergeFields<TradeAddTargetState>({ target: parseTarget }),
+    },
+  ),
+);

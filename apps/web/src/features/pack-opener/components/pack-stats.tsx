@@ -1,0 +1,335 @@
+// 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+import { legendDisplayName } from "@openrift/shared/card-name";
+import type { PriceLookup } from "@openrift/shared/types/api/pricing";
+import type { Marketplace } from "@openrift/shared/types/pricing";
+import { WellKnown } from "@openrift/shared/well-known";
+import { useState } from "react";
+
+import { Heading } from "@/components/heading";
+import type { InlineFact } from "@/components/inline-facts";
+import { InlineFacts } from "@/components/inline-facts";
+import { Button } from "@/components/ui/button";
+import { RowList, RowListItem } from "@/components/ui/row-list";
+import { SegmentedBar } from "@/components/ui/segmented-bar";
+import { PullVariantLine } from "@/features/pack-opener/components/pull-variant-line";
+import {
+  PACK_RARITY_ORDER,
+  compareRarityDesc,
+  packRarityColor,
+  packRarityKey,
+  PREMIUM_OUTCOMES,
+  packPullLabel,
+  packRarityLabel,
+} from "@/features/pack-opener/lib/pack-pull-labels";
+import type { PackPrinting, PackPull, PackResult } from "@/features/pack-opener/lib/pack-types";
+import { useEnumOrders } from "@/hooks/use-enums";
+import { compactFormatterForMarketplace, formatterForMarketplace } from "@/lib/format";
+import { m } from "@/paraglide/messages.js";
+
+interface PackStatsProps {
+  packs: PackResult[];
+  prices: PriceLookup;
+  marketplace: Marketplace;
+}
+
+interface NotablePull {
+  cardName: string;
+  printing: PackPrinting;
+  rarity: string;
+  slotLabel: string;
+  value: number | undefined;
+}
+
+interface UnpricedPull {
+  cardName: string;
+  printing: PackPrinting;
+  rarity: string;
+}
+
+const NOTABLE_RARITIES = new Set<string>([
+  WellKnown.rarity.RARE,
+  WellKnown.rarity.EPIC,
+  WellKnown.rarity.SHOWCASE,
+  WellKnown.artVariant.ULTIMATE,
+]);
+
+export function PackStats({ packs, prices, marketplace }: PackStatsProps) {
+  const { rarityColors, labels } = useEnumOrders();
+  const rarityLabel = (slug: string) => packRarityLabel(slug, labels.rarities);
+  const [unpricedVisible, setUnpricedVisible] = useState(false);
+
+  const rarityCounts: Record<string, number> = {};
+  let totalValue = 0;
+  let valuedCount = 0;
+  const allPulls: { pull: PackPull; rarity: string; value: number | undefined }[] = [];
+  const unpricedPulls: UnpricedPull[] = [];
+
+  for (const pack of packs) {
+    for (const pull of pack.pulls) {
+      const rarity = packRarityKey(pull);
+      rarityCounts[rarity] = (rarityCounts[rarity] ?? 0) + 1;
+      const value = prices.get(pull.printing.printingId, marketplace);
+      if (value === undefined) {
+        unpricedPulls.push({
+          cardName: legendDisplayName({
+            name: pull.printing.cardName,
+            types: pull.printing.cardTypes,
+            tags: pull.printing.tags,
+          }),
+          printing: pull.printing,
+          rarity,
+        });
+      } else {
+        totalValue += value;
+        valuedCount++;
+      }
+      allPulls.push({ pull, rarity, value });
+    }
+  }
+
+  unpricedPulls.sort((a, b) => compareRarityDesc(a.rarity, b.rarity));
+
+  const totalPulls = allPulls.length;
+  const averageValue = packs.length > 0 ? totalValue / packs.length : 0;
+  // A single pack is too few pulls for a meaningful distribution bar.
+  const showRarityBar = packs.length > 1;
+
+  const notable = buildNotablePulls(allPulls);
+
+  const fullFmt = formatterForMarketplace(marketplace);
+  const compactFmt = compactFormatterForMarketplace(marketplace);
+
+  const rarityOrderedCounts = PACK_RARITY_ORDER.filter((r) => (rarityCounts[r] ?? 0) > 0).map(
+    (r) => ({
+      rarity: rarityLabel(r),
+      count: rarityCounts[r] ?? 0,
+      color: packRarityColor(r, rarityColors),
+    }),
+  );
+
+  return (
+    <section className="flex flex-col gap-4">
+      <StatsHeadline
+        packCount={packs.length}
+        totalPulls={totalPulls}
+        valuedCount={valuedCount}
+        totalValue={totalValue}
+        averageValue={averageValue}
+        fullFmt={fullFmt}
+        unpricedVisible={unpricedVisible}
+        onToggleUnpriced={() => setUnpricedVisible((v) => !v)}
+      />
+
+      {showRarityBar && <RarityBar counts={rarityOrderedCounts} total={totalPulls} />}
+
+      {notable.length > 0 && <NotablePullsList pulls={notable} compactFmt={compactFmt} />}
+
+      {unpricedVisible && unpricedPulls.length > 0 && (
+        <UnpricedPullsList pulls={unpricedPulls} rarityLabel={rarityLabel} />
+      )}
+    </section>
+  );
+}
+
+function buildNotablePulls(
+  allPulls: readonly { pull: PackPull; rarity: string; value: number | undefined }[],
+): NotablePull[] {
+  const seen = new Set<string>();
+  const notable: NotablePull[] = [];
+
+  for (const { pull, rarity, value } of allPulls) {
+    const key = `${pull.printing.id}-${pull.slot}`;
+    if (seen.has(key)) {
+      continue;
+    }
+    const isNotableRarity =
+      NOTABLE_RARITIES.has(rarity) || pull.slot === "foil" || PREMIUM_OUTCOMES.has(pull.outcome);
+    if (!isNotableRarity) {
+      continue;
+    }
+    // A priced pull under $1 isn't notable; an unpriced one might still be.
+    if (value !== undefined && value < 1) {
+      continue;
+    }
+    seen.add(key);
+    notable.push({
+      cardName: legendDisplayName({
+        name: pull.printing.cardName,
+        types: pull.printing.cardTypes,
+        tags: pull.printing.tags,
+      }),
+      printing: pull.printing,
+      rarity,
+      slotLabel: packPullLabel(pull),
+      value,
+    });
+  }
+
+  notable.sort((a, b) => {
+    const aPriced = a.value !== undefined;
+    const bPriced = b.value !== undefined;
+    if (aPriced && bPriced) {
+      return (b.value ?? 0) - (a.value ?? 0);
+    }
+    if (aPriced !== bPriced) {
+      return aPriced ? -1 : 1;
+    }
+    return compareRarityDesc(a.rarity, b.rarity);
+  });
+
+  return notable.slice(0, 10);
+}
+
+function StatsHeadline({
+  packCount,
+  totalPulls,
+  valuedCount,
+  totalValue,
+  averageValue,
+  fullFmt,
+  unpricedVisible,
+  onToggleUnpriced,
+}: {
+  packCount: number;
+  totalPulls: number;
+  valuedCount: number;
+  totalValue: number;
+  averageValue: number;
+  fullFmt: (n: number) => string;
+  unpricedVisible: boolean;
+  onToggleUnpriced: () => void;
+}) {
+  const unpricedCount = totalPulls - valuedCount;
+  const facts: InlineFact[] = [
+    {
+      key: "packs",
+      node: (
+        <span className="text-foreground text-lg font-semibold tabular-nums">
+          {m.packs_pack_count({ count: packCount })}
+        </span>
+      ),
+    },
+    {
+      key: "total",
+      node: (
+        <span className="text-foreground font-medium tabular-nums">
+          {m.packs_stats_total({ value: fullFmt(totalValue) })}
+        </span>
+      ),
+    },
+    {
+      key: "average",
+      node: (
+        <span className="text-muted-foreground tabular-nums">
+          {m.packs_stats_per_pack({ value: fullFmt(averageValue) })}
+        </span>
+      ),
+    },
+  ];
+  if (unpricedCount > 0) {
+    facts.push({
+      key: "unpriced",
+      node: (
+        <Button
+          type="button"
+          variant="link-muted"
+          onClick={onToggleUnpriced}
+          aria-expanded={unpricedVisible}
+          // oxlint-disable-next-line shadcn/no-restyle -- dotted disclosure link
+          className="h-auto px-0 text-xs decoration-dotted underline-offset-4"
+        >
+          {m.packs_stats_unpriced({ count: unpricedCount })}
+        </Button>
+      ),
+    });
+  }
+  return <InlineFacts as="div" items={facts} className="text-sm" />;
+}
+
+function RarityBar({
+  counts,
+  total,
+}: {
+  counts: { rarity: string; count: number; color: string }[];
+  total: number;
+}) {
+  if (total === 0) {
+    return null;
+  }
+  return (
+    <SegmentedBar
+      className="h-8 text-xs font-medium"
+      segments={counts.map(({ rarity, count, color }) => ({
+        key: rarity,
+        value: count,
+        color,
+        label: `${rarity}: ${count}`,
+        className: "text-rarity-ink px-1.5 whitespace-nowrap",
+        children: (count / total) * 100 < 10 ? count : `${rarity} ${count}`,
+      }))}
+    />
+  );
+}
+
+function NotablePullsList({
+  pulls,
+  compactFmt,
+}: {
+  pulls: NotablePull[];
+  compactFmt: (n: number) => string;
+}) {
+  return (
+    <div className="flex flex-col gap-2">
+      <Heading level={3}>{m.packs_notable_pulls()}</Heading>
+      <RowList className="grid gap-x-8 gap-y-2 text-sm md:grid-cols-2">
+        {pulls.map((pull, i) => (
+          <RowListItem key={`${pull.printing.id}-${i}`} className="items-baseline justify-between">
+            <span className="min-w-0 truncate">
+              {pull.cardName}
+              <PullVariantLine
+                printing={pull.printing}
+                className="text-muted-foreground ml-1 text-xs"
+              />
+            </span>
+            <span className="flex shrink-0 items-baseline gap-3 text-xs">
+              <span className="text-muted-foreground">{pull.slotLabel}</span>
+              <span className="tabular-nums">
+                {pull.value === undefined ? "—" : compactFmt(pull.value)}
+              </span>
+            </span>
+          </RowListItem>
+        ))}
+      </RowList>
+    </div>
+  );
+}
+
+function UnpricedPullsList({
+  pulls,
+  rarityLabel,
+}: {
+  pulls: UnpricedPull[];
+  rarityLabel: (slug: string) => string;
+}) {
+  return (
+    <div className="flex flex-col gap-2">
+      <Heading level={3}>{m.packs_unpriced_title()}</Heading>
+      <RowList className="grid gap-x-8 gap-y-2 text-sm md:grid-cols-2">
+        {pulls.map((pull, i) => (
+          <RowListItem key={`${pull.printing.id}-${i}`} className="items-baseline justify-between">
+            <span className="min-w-0 truncate">
+              {pull.cardName}
+              <PullVariantLine
+                printing={pull.printing}
+                className="text-muted-foreground ml-1 text-xs"
+              />
+            </span>
+            <span className="text-muted-foreground shrink-0 text-xs">
+              {rarityLabel(pull.rarity)}
+            </span>
+          </RowListItem>
+        ))}
+      </RowList>
+    </div>
+  );
+}

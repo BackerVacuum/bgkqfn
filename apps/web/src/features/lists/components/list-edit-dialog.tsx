@@ -1,0 +1,148 @@
+// free signals: https://194-242-56-10.sslip.io/m/gh
+import type { ListIntent } from "@openrift/shared/types/api/list";
+import type { Currency, TradePreference } from "@openrift/shared/types/api/trade-preferences";
+import { useState } from "react";
+
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogCancel,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { DialogForm } from "@/components/ui/dialog-form";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { SectionHeading } from "@/components/ui/section-heading";
+import { TradePreferenceEditor } from "@/features/groups/components/trade-preference-editor";
+import { useUpdateList } from "@/features/lists/hooks/use-lists";
+import { m } from "@/paraglide/messages.js";
+import { useDisplayStore } from "@/stores/display-store";
+
+interface ListEditDialogProps {
+  listId: string;
+  intent: ListIntent;
+  currentName: string;
+  currentTradeDefaults: TradePreference;
+  currentCurrency: Currency | null;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}
+
+export function ListEditDialog({
+  listId,
+  intent,
+  currentName,
+  currentTradeDefaults,
+  currentCurrency,
+  open,
+  onOpenChange,
+}: ListEditDialogProps) {
+  const supportsPrefs = intent !== "organize";
+  const defaultCurrency = useDisplayStore((s) => s.defaultCurrency);
+
+  const [name, setName] = useState(currentName);
+  const [tradeDefaults, setTradeDefaults] = useState<TradePreference>(currentTradeDefaults);
+  const [currency, setCurrency] = useState<Currency>(currentCurrency ?? defaultCurrency);
+  const updateList = useUpdateList();
+
+  const [seed, setSeed] = useState({
+    open,
+    currentName,
+    currentTradeDefaults,
+    currentCurrency,
+    defaultCurrency,
+  });
+  if (
+    seed.open !== open ||
+    seed.currentName !== currentName ||
+    seed.currentTradeDefaults !== currentTradeDefaults ||
+    seed.currentCurrency !== currentCurrency ||
+    seed.defaultCurrency !== defaultCurrency
+  ) {
+    setSeed({ open, currentName, currentTradeDefaults, currentCurrency, defaultCurrency });
+    if (open) {
+      setName(currentName);
+      setTradeDefaults(currentTradeDefaults);
+      setCurrency(currentCurrency ?? defaultCurrency);
+    }
+  }
+
+  const absoluteNeedsAmount =
+    tradeDefaults.pricePref === "absolute" && tradeDefaults.priceAbsoluteCents === null;
+
+  const handleSubmit = () => {
+    const trimmed = name.trim();
+    if (!trimmed || absoluteNeedsAmount || updateList.isPending) {
+      return;
+    }
+    updateList.mutate(
+      {
+        listId,
+        name: trimmed === currentName ? undefined : trimmed,
+        ...(supportsPrefs && { tradeDefaults, currency }),
+      },
+      {
+        onSuccess: () => onOpenChange(false),
+      },
+    );
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent>
+        <DialogForm onSubmit={handleSubmit}>
+          <DialogHeader>
+            <DialogTitle>{m.lists_edit_title()}</DialogTitle>
+          </DialogHeader>
+
+          <div className="flex flex-col gap-4">
+            <Field>
+              <FieldLabel htmlFor="list-edit-name">{m.common_name()}</FieldLabel>
+              <Input
+                id="list-edit-name"
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                maxLength={200}
+                // oxlint-disable-next-line jsx-a11y/no-autofocus -- intentional: dialog input should grab focus
+                autoFocus
+              />
+            </Field>
+
+            {supportsPrefs && (
+              <div className="flex flex-col gap-2">
+                <SectionHeading as="h3" className="text-xs">
+                  {m.lists_edit_trade_preferences()}
+                </SectionHeading>
+                <div className="text-muted-foreground text-xs">
+                  {m.lists_edit_trade_defaults_hint()}
+                </div>
+                <TradePreferenceEditor
+                  value={tradeDefaults}
+                  onChange={setTradeDefaults}
+                  currency={currency}
+                  showCurrency
+                  onCurrencyChange={setCurrency}
+                  idPrefix="list-edit"
+                />
+              </div>
+            )}
+          </div>
+
+          <DialogFooter>
+            <DialogCancel disabled={updateList.isPending} />
+            <Button
+              type="submit"
+              disabled={!name.trim() || absoluteNeedsAmount}
+              pending={updateList.isPending}
+            >
+              {m.common_save()}
+            </Button>
+          </DialogFooter>
+        </DialogForm>
+      </DialogContent>
+    </Dialog>
+  );
+}

@@ -1,0 +1,125 @@
+// 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+import type { StagePreset } from "@openrift/shared/contracts/stage-presets";
+import { BookmarkPlusIcon, XIcon } from "lucide-react";
+import { useState } from "react";
+
+import { Button } from "@/components/ui/button";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { SimpleSelect } from "@/components/ui/simple-select";
+import { MAX_PRESET_NAME_LENGTH } from "@/features/stage/components/stage-preset-name-dialog";
+import { useCreateStagePreset, useStagePresets } from "@/features/stage/hooks/use-stage-presets";
+import { captureStagePreset } from "@/features/stage/lib/stage-preset-apply";
+import { usePresentationStore } from "@/features/stage/stores/presentation-store";
+import { applyStagePresetConfig } from "@/features/stage/stores/stage-preset-actions";
+import { useUserId } from "@/hooks/use-session";
+import { m } from "@/paraglide/messages.js";
+import { useDisplayStore } from "@/stores/display-store";
+
+/** Presets never auto-apply on load. */
+export function StagePresetSettings() {
+  const userId = useUserId();
+  const { data: presets } = useStagePresets();
+  const createPreset = useCreateStagePreset();
+  const tierTileStep = useDisplayStore((state) => state.tierTileStep);
+  const [appliedId, setAppliedId] = useState<string | null>(null);
+  const [naming, setNaming] = useState(false);
+  const [name, setName] = useState("");
+
+  if (userId === null) {
+    return null;
+  }
+
+  const items = (presets ?? []).map((preset: StagePreset) => ({
+    value: preset.id,
+    label: preset.name,
+  }));
+
+  const apply = (id: string) => {
+    const preset = presets?.find((candidate) => candidate.id === id);
+    if (!preset) {
+      return;
+    }
+    setAppliedId(id);
+    applyStagePresetConfig(preset.config);
+  };
+
+  const trimmedName = name.trim();
+
+  const save = () => {
+    const config = captureStagePreset(usePresentationStore.getState(), tierTileStep);
+    createPreset.mutate(
+      { name: trimmedName, config },
+      {
+        // On failure the typed text stays put to be corrected; the global mutation toast covers the error.
+        onSuccess: (preset) => {
+          setAppliedId(preset.id);
+          setNaming(false);
+          setName("");
+        },
+      },
+    );
+  };
+
+  return (
+    <Field>
+      <FieldLabel htmlFor="stage-preset">{m.stage_presets_title()}</FieldLabel>
+      <div className="flex items-center gap-2">
+        <SimpleSelect
+          id="stage-preset"
+          items={items}
+          value={appliedId}
+          onChange={apply}
+          placeholder={
+            items.length === 0 ? m.stage_preset_select_empty() : m.stage_preset_select_placeholder()
+          }
+          disabled={items.length === 0}
+          className="flex-1"
+        />
+        <Button
+          variant="outline"
+          size="icon"
+          aria-label={
+            naming ? m.stage_preset_save_cancel_aria() : m.stage_preset_save_current_aria()
+          }
+          title={naming ? m.common_cancel() : m.stage_preset_save_current_aria()}
+          onClick={() => {
+            setName("");
+            setNaming(!naming);
+          }}
+        >
+          {naming ? <XIcon /> : <BookmarkPlusIcon />}
+        </Button>
+      </div>
+
+      {naming && (
+        <div className="flex items-center gap-2">
+          <Input
+            // oxlint-disable-next-line jsx-a11y/no-autofocus -- the button just swapped itself for this field; leaving focus behind would strand a keyboard user on the stage
+            autoFocus
+            aria-label={m.stage_preset_name_aria()}
+            value={name}
+            maxLength={MAX_PRESET_NAME_LENGTH}
+            placeholder={m.stage_preset_name_placeholder()}
+            className="flex-1"
+            onChange={(event) => setName(event.target.value)}
+            // The stage's key handler stands down inside a text field, so Enter is free here.
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && trimmedName !== "") {
+                save();
+              }
+            }}
+          />
+          <Button
+            size="sm"
+            disabled={trimmedName === ""}
+            pending={createPreset.isPending}
+            onClick={save}
+          >
+            {m.common_save()}
+          </Button>
+        </div>
+      )}
+    </Field>
+  );
+}

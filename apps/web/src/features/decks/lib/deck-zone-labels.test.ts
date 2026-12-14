@@ -1,0 +1,137 @@
+import { ZONE_EXPECTED, requiredZoneProgress, zoneExpected } from "@openrift/shared/deck-zones";
+import { deckZoneSchema } from "@openrift/shared/response-schemas";
+import type { DeckFormat } from "@openrift/shared/types/enums";
+import { WellKnown } from "@openrift/shared/well-known";
+import { describe, expect, it } from "vitest";
+
+import {
+  zoneAddLabel,
+  zoneEmptyHint,
+  zoneEmptyHints,
+  zoneEmptyReadOnlyLabel,
+} from "./deck-zone-labels";
+
+describe("zone constants", () => {
+  it("expects 56 cards across the fixed required zones", () => {
+    const requiredTotal = (["legend", "champion", "runes", "battlefield", "main"] as const).reduce(
+      (sum, zone) => sum + (ZONE_EXPECTED[zone] ?? 0),
+      0,
+    );
+    expect(requiredTotal).toBe(56);
+  });
+
+  it("has an empty-state hint for every labelled zone", () => {
+    for (const zone of deckZoneSchema.options) {
+      expect(zoneEmptyHints()[zone]).toBeTruthy();
+    }
+  });
+});
+
+describe("zoneExpected", () => {
+  it("targets a single battlefield in Custom-Region", () => {
+    expect(zoneExpected(WellKnown.deckZone.BATTLEFIELD, WellKnown.deckFormat.CUSTOM_REGION)).toBe(
+      1,
+    );
+    expect(zoneExpected(WellKnown.deckZone.BATTLEFIELD, WellKnown.deckFormat.CONSTRUCTED)).toBe(3);
+  });
+
+  it("drops the sideboard target for formats without a sideboard", () => {
+    expect(
+      zoneExpected(WellKnown.deckZone.SIDEBOARD, WellKnown.deckFormat.CUSTOM_REGION),
+    ).toBeUndefined();
+    expect(zoneExpected(WellKnown.deckZone.SIDEBOARD, WellKnown.deckFormat.CONSTRUCTED)).toBe(
+      ZONE_EXPECTED.sideboard,
+    );
+  });
+
+  it("falls back to the constructed baseline for all other zones", () => {
+    for (const format of [WellKnown.deckFormat.CONSTRUCTED, WellKnown.deckFormat.CUSTOM_REGION]) {
+      expect(zoneExpected(WellKnown.deckZone.LEGEND, format)).toBe(1);
+      expect(zoneExpected(WellKnown.deckZone.RUNES, format)).toBe(12);
+      expect(zoneExpected(WellKnown.deckZone.MAIN, format)).toBe(39);
+      expect(zoneExpected(WellKnown.deckZone.OVERFLOW, format)).toBeUndefined();
+    }
+  });
+
+  it("sums to the format's full deck size across the required zones", () => {
+    const requiredZones = [
+      WellKnown.deckZone.LEGEND,
+      WellKnown.deckZone.CHAMPION,
+      WellKnown.deckZone.RUNES,
+      WellKnown.deckZone.BATTLEFIELD,
+      WellKnown.deckZone.MAIN,
+    ];
+    const totalFor = (format: DeckFormat) =>
+      requiredZones.reduce((sum, zone) => sum + (zoneExpected(zone, format) ?? 0), 0);
+    expect(totalFor(WellKnown.deckFormat.CONSTRUCTED)).toBe(56);
+    expect(totalFor(WellKnown.deckFormat.CUSTOM_REGION)).toBe(54);
+  });
+});
+
+describe("zoneEmptyHint", () => {
+  it("asks for a single battlefield in Custom-Region", () => {
+    expect(zoneEmptyHint(WellKnown.deckZone.BATTLEFIELD, WellKnown.deckFormat.CUSTOM_REGION)).toBe(
+      "Choose a Battlefield card",
+    );
+    expect(zoneEmptyHint(WellKnown.deckZone.BATTLEFIELD, WellKnown.deckFormat.CONSTRUCTED)).toBe(
+      "Choose 3 unique Battlefield cards",
+    );
+  });
+
+  it("uses the baseline hint for other zones regardless of format", () => {
+    expect(zoneEmptyHint(WellKnown.deckZone.LEGEND, WellKnown.deckFormat.CUSTOM_REGION)).toBe(
+      zoneEmptyHints().legend,
+    );
+  });
+});
+
+describe("requiredZoneProgress", () => {
+  it("sums quantities in required zones against the format total", () => {
+    const cards = [
+      { zone: WellKnown.deckZone.LEGEND, quantity: 1 },
+      { zone: WellKnown.deckZone.RUNES, quantity: 12 },
+      { zone: WellKnown.deckZone.MAIN, quantity: 30 },
+      { zone: WellKnown.deckZone.SIDEBOARD, quantity: 8 },
+      { zone: WellKnown.deckZone.OVERFLOW, quantity: 5 },
+    ];
+    expect(requiredZoneProgress(cards, WellKnown.deckFormat.CONSTRUCTED)).toEqual({
+      progress: 43,
+      total: 56,
+    });
+  });
+
+  it("uses the Custom-Region total of 54 (single battlefield)", () => {
+    expect(requiredZoneProgress([], WellKnown.deckFormat.CUSTOM_REGION)).toEqual({
+      progress: 0,
+      total: 54,
+    });
+  });
+});
+
+describe("zoneEmptyReadOnlyLabel", () => {
+  it("states what's missing instead of prompting an action", () => {
+    expect(zoneEmptyReadOnlyLabel(WellKnown.deckZone.LEGEND)).toBe("No Legend picked");
+    expect(zoneEmptyReadOnlyLabel(WellKnown.deckZone.MAIN)).toBe("No cards");
+  });
+
+  it("covers every labelled zone", () => {
+    for (const zone of deckZoneSchema.options) {
+      const label = zoneEmptyReadOnlyLabel(zone);
+      expect(label).toBeTruthy();
+      expect(label).not.toBe("Empty");
+    }
+  });
+});
+
+describe("zoneAddLabel", () => {
+  it("names the add action for each zone", () => {
+    expect(zoneAddLabel(WellKnown.deckZone.MAIN)).toBe("Add to main deck");
+    expect(zoneAddLabel(WellKnown.deckZone.RUNES)).toBe("Add runes");
+  });
+
+  it("covers every labelled zone", () => {
+    for (const zone of deckZoneSchema.options) {
+      expect(zoneAddLabel(zone)).toBeTruthy();
+    }
+  });
+});

@@ -1,0 +1,33 @@
+// 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+import { RotateCcwIcon } from "lucide-react";
+
+import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { m } from "@/paraglide/messages.js";
+
+interface ResetButtonProps {
+  onClick: () => void;
+  label: string;
+}
+
+export function ResetButton({ onClick, label }: ResetButtonProps) {
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            type="button"
+            variant="ghost-muted"
+            size="icon-xs"
+            onClick={onClick}
+            className="relative z-10"
+            aria-label={label}
+          />
+        }
+      >
+        <RotateCcwIcon className="size-3.5" />
+      </TooltipTrigger>
+      <TooltipContent>{m.profile_reset_to_default()}</TooltipContent>
+    </Tooltip>
+  );
+}

@@ -1,0 +1,138 @@
+// 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+import { organizationsContract } from "@openrift/shared/contracts/organizations";
+import type {
+  OrganizationDetailResponse,
+  OrganizationListResponse,
+} from "@openrift/shared/types/api/tournament";
+import { implement } from "@orpc/server";
+
+import type { Repos } from "../../../deps.js";
+import { conflict, forbidden } from "../../../errors.js";
+import { assertFound } from "../../../lib/assertions.js";
+import { requireAuthedUser } from "../../../orpc/base.js";
+import type { ApiContext } from "../../../orpc/context.js";
+import { assertNotLastOwner, loadOrg, requireOrgRole } from "../lib/org-access.js";
+import {
+  toOrganizationMember,
+  toOrganizationResponse,
+  toOrganizationSummary,
+} from "../lib/tournament-presenters.js";
+import type { Organization } from "../repositories/organizations.js";
+
+const os = implement(organizationsContract).$context<ApiContext>().use(requireAuthedUser);
+
+async function buildDetail(
+  repos: Repos,
+  org: Organization,
+  viewerId: string,
+): Promise<OrganizationDetailResponse> {
+  const [members, membership] = await Promise.all([
+    repos.organizations.listMembers(org.id),
+    repos.organizations.getMembership(org.id, viewerId),
+  ]);
+  return {
+    ...toOrganizationResponse(org),
+    members: members.map((row) => toOrganizationMember(row)),
+    viewerRole: membership?.role ?? null,
+  };
+}
+
+/** Only an owner may grant or remove an `owner`; the last owner cannot be removed. */
+export const organizationsRouter = {
+  list: os.list.handler(async ({ context }): Promise<OrganizationListResponse> => {
+    const rows = await context.repos.organizations.listForUser(context.userId);
+    return { items: rows.map((row) => toOrganizationSummary(row)) };
+  }),
+
+  get: os.get.handler(async ({ input, context }): Promise<OrganizationDetailResponse> => {
+    const repos = context.repos;
+    const org = await loadOrg(repos, input.id);
+    const membership = await repos.organizations.getMembership(org.id, context.userId);
+    // Hide orgs the caller has no relationship to.
+    assertFound(membership, "Organization not found");
+    return buildDetail(repos, org, context.userId);
+  }),
+
+  addMember: os.addMember.handler(
+    async ({ input, context }): Promise<OrganizationDetailResponse> => {
+      const repos = context.repos;
+      const org = await loadOrg(repos, input.id);
+      const membership = await requireOrgRole(repos, org.id, context.userId, "manager");
+      if (input.role === "owner" && membership.role !== "owner") {
+        throw forbidden("Only an owner can add another owner");
+      }
+      const targetUser = await repos.users.getIdByEmail(input.email);
+      assertFound(targetUser, "No account found for that email");
+      const existing = await repos.organizations.getMembership(org.id, targetUser.id);
+      if (existing) {
+        throw conflict("User is already a member");
+      }
+      const added = await repos.organizations.addMember(org.id, targetUser.id, input.role);
+      if (!added) {
+        throw conflict("User is already a member");
+      }
+      return buildDetail(repos, org, context.userId);
+    },
+  ),
+
+  updateMemberRole: os.updateMemberRole.handler(
+    async ({ input, context }): Promise<OrganizationDetailResponse> => {
+      const repos = context.repos;
+      const org = await loadOrg(repos, input.id);
+      const membership = await requireOrgRole(repos, org.id, context.userId, "manager");
+      const target = await repos.organizations.getMembership(org.id, input.userId);
+      assertFound(target, "Member not found");
+      if (target.role === input.role) {
+        return buildDetail(repos, org, context.userId);
+      }
+      if ((input.role === "owner" || target.role === "owner") && membership.role !== "owner") {
+        throw forbidden("Only an owner can change the owner role");
+      }
+      await context.transact(async (trxRepos) => {
+        // Re-checks the role under the org lock: the snapshot above may be stale.
+        await trxRepos.organizations.lockForUpdate(org.id);
+        const lockedTarget = await trxRepos.organizations.getMembership(org.id, input.userId);
+        if (!lockedTarget || lockedTarget.role === input.role) {
+          return;
+        }
+        if (lockedTarget.role === "owner" && membership.role !== "owner") {
+          throw forbidden("Only an owner can change the owner role");
+        }
+        if (lockedTarget.role === "owner") {
+          await assertNotLastOwner(trxRepos, org.id);
+        }
+        await trxRepos.organizations.updateMemberRole(org.id, input.userId, input.role);
+      });
+      return buildDetail(repos, org, context.userId);
+    },
+  ),
+
+  removeMember: os.removeMember.handler(
+    async ({ input, context }): Promise<OrganizationDetailResponse> => {
+      const repos = context.repos;
+      const org = await loadOrg(repos, input.id);
+      const membership = await requireOrgRole(repos, org.id, context.userId, "manager");
+      const target = await repos.organizations.getMembership(org.id, input.userId);
+      assertFound(target, "Member not found");
+      if (target.role === "owner" && membership.role !== "owner") {
+        throw forbidden("Only an owner can remove another owner");
+      }
+      await context.transact(async (trxRepos) => {
+        // Re-checks the role under the org lock, as updateMemberRole does.
+        await trxRepos.organizations.lockForUpdate(org.id);
+        const lockedTarget = await trxRepos.organizations.getMembership(org.id, input.userId);
+        if (!lockedTarget) {
+          return;
+        }
+        if (lockedTarget.role === "owner") {
+          if (membership.role !== "owner") {
+            throw forbidden("Only an owner can remove another owner");
+          }
+          await assertNotLastOwner(trxRepos, org.id);
+        }
+        await trxRepos.organizations.removeMember(org.id, input.userId);
+      });
+      return buildDetail(repos, org, context.userId);
+    },
+  ),
+};

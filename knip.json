@@ -1,0 +1,43 @@
+{
+  "$schema": "https://unpkg.com/knip@5/schema.json",
+  "workspaces": {
+    ".": {
+      "oxlint": { "config": [".oxlintrc.json", "jsdoc.oxlintrc.json"] },
+      "entry": ["scripts/**/*.ts"],
+      "project": ["scripts/**/*.ts"],
+      "ignoreDependencies": ["jscpd"]
+    },
+    "apps/discord-bot": {},
+    "apps/extension": {
+      "entry": ["src/entrypoints/**/*.ts", "scripts/**/*.ts"],
+      "ignoreDependencies": ["@piltoverarchive/riftbound-deck-codes", "@fontsource/chakra-petch"]
+    },
+    "apps/api": {
+      "entry": ["src/app.ts", "src/db/catalog-sync.ts", "src/db/catalog-sync-writer.ts"],
+      "ignore": ["src/test/**", "src/db/migrations/*.ts"],
+      "ignoreDependencies": ["swagger-ui-dist"]
+    },
+    "apps/web": {
+      "entry": [
+        "src/routes/**/*.tsx",
+        "src/instrument.server.mjs",
+        "src/tracing.server.ts",
+        "src/components/error-fallback.tsx",
+        "nitro/*.ts",
+        "project.inlang/paraglide.config.ts",
+        "scripts/*.ts"
+      ],
+      "ignore": ["public/sw.js", "src/test/paraglide-en.js"],
+      "ignoreDependencies": ["flag-icons"],
+      "ignoreIssues": {
+        "src/components/ui/**": ["exports", "types"]
+      }
+    },
+    "packages/shared": {},
+    "packages/e2e": {
+      "entry": ["src/**/*.spec.ts", "src/**/*.setup.ts"],
+      "ignore": []
+    }
+  },
+  "ignoreBinaries": ["ffmpeg"]
+}

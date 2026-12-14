@@ -1,0 +1,227 @@
+// free signals: https://194-242-56-10.sslip.io/m/gh
+import { describe, expect, it } from "vitest";
+
+import type { Fetch } from "../../../../io.js";
+import { requestUrl } from "../../../../test/request-url.js";
+import { isPermanentRefusal, SourceBlockedError } from "./source-http.js";
+import { createUvsClient } from "./uvsgames-client.js";
+
+const USER_AGENT = "Mozilla/5.0 (test) AppleWebKit/537.36 Chrome/134.0.0.0 Safari/537.36";
+
+function json(body: unknown, status = 200): Response {
+  return Response.json(body, { status });
+}
+
+/** Sleeps resolve immediately and are recorded, so pacing is asserted, not waited on. */
+function challenge(status: number): () => Response {
+  return () => new Response("<html><body>Checking your browser</body></html>", { status });
+}
+
+function harness(responses: (() => Response)[]) {
+  const urls: string[] = [];
+  const inits: (RequestInit | undefined)[] = [];
+  const sleeps: number[] = [];
+  let call = 0;
+
+  const fetchFn: Fetch = (input, init) => {
+    urls.push(requestUrl(input));
+    inits.push(init);
+    const next = responses[Math.min(call, responses.length - 1)]!;
+    call++;
+    return Promise.resolve(next());
+  };
+
+  const client = createUvsClient({
+    fetch: fetchFn,
+    userAgent: USER_AGENT,
+    baseUrl: "https://source.invalid",
+    sleep: (ms) => {
+      sleeps.push(ms);
+      return Promise.resolve();
+    },
+    random: () => 0,
+    // Comfortably past the pacing window, so the first request never waits.
+    now: () => 1_000_000,
+  });
+
+  return { client, urls, inits, sleeps };
+}
+
+describe("createUvsClient", () => {
+  it("sends its configured User-Agent on every request", async () => {
+    const { client, inits } = harness([() => json({ ok: true })]);
+
+    await client.get("/api/v2/events/1/");
+
+    const headers = inits[0]?.headers as Record<string, string>;
+    expect(headers["user-agent"]).toBe(USER_AGENT);
+    expect(headers.accept).toBe("application/json");
+  });
+
+  it("builds the URL from the base plus the query, dropping undefined values", async () => {
+    const { client, urls } = harness([() => json({ results: [] })]);
+
+    await client.get("/api/v2/events/", { game_slug: "riftbound", name: undefined, page: 3 });
+
+    expect(urls[0]).toBe("https://source.invalid/api/v2/events/?game_slug=riftbound&page=3");
+  });
+
+  it("reads the DRF envelope, defaulting the fields a response omits", async () => {
+    const { client, urls } = harness([
+      () =>
+        json({
+          results: [{ id: 1 }, { id: 2 }],
+          count: 2,
+          total: 500,
+          page_size: 250,
+          current_page_number: 2,
+          next_page_number: 3,
+        }),
+    ]);
+
+    const page = await client.page<{ id: number }>("/api/v2/events/", { game_slug: "x" }, 2);
+
+    expect(page).toEqual({ results: [{ id: 1 }, { id: 2 }], count: 2, nextPage: 3 });
+    expect(urls[0]).toContain("page=2&page_size=250");
+  });
+
+  it("reports no next page when the envelope ends", async () => {
+    const { client } = harness([() => json({ results: [], next_page_number: null })]);
+
+    const page = await client.page("/api/v2/events/", {}, 9);
+
+    expect(page.nextPage).toBeNull();
+  });
+
+  it("retries a 5xx with backoff and returns the eventual success", async () => {
+    const attempts: number[] = [];
+    const { client, sleeps } = harness([
+      () => {
+        attempts.push(500);
+        return json({}, 500);
+      },
+      () => {
+        attempts.push(503);
+        return json({}, 503);
+      },
+      () => {
+        attempts.push(200);
+        return json({ ok: true });
+      },
+    ]);
+
+    await expect(client.get("/api/v2/events/1/")).resolves.toEqual({ ok: true });
+    expect(attempts).toEqual([500, 503, 200]);
+    expect(sleeps).toContain(1000);
+    expect(sleeps).toContain(2000);
+    expect(client.requests).toBe(3);
+  });
+
+  it("refuses a 404 once, with the status on the thrown error", async () => {
+    const { client } = harness([() => json({ detail: "gone" }, 404)]);
+
+    const error = await client.get("/api/v2/events/1/").catch((error_: unknown) => error_);
+
+    expect(error).toMatchObject({ status: 404, message: expect.stringContaining("HTTP 404") });
+    expect(client.requests).toBe(1);
+  });
+
+  it("retries a network failure", async () => {
+    let calls = 0;
+    const fetchFn: Fetch = () => {
+      calls++;
+      return calls === 1
+        ? Promise.reject(new Error("ECONNRESET"))
+        : Promise.resolve(json({ n: 1 }));
+    };
+    const client = createUvsClient({
+      fetch: fetchFn,
+      baseUrl: "https://source.invalid",
+      userAgent: USER_AGENT,
+      sleep: () => Promise.resolve(),
+      random: () => 0,
+      now: () => 1_000_000,
+    });
+
+    await expect(client.get("/api/v2/events/1/")).resolves.toEqual({ n: 1 });
+    expect(calls).toBe(2);
+  });
+
+  it("keeps requests single-flight when callers do not await each other", async () => {
+    const order: string[] = [];
+    const fetchFn: Fetch = (input) => {
+      order.push(`start ${requestUrl(input).slice(-3)}`);
+      return Promise.resolve(json({}));
+    };
+    const client = createUvsClient({
+      fetch: fetchFn,
+      userAgent: USER_AGENT,
+      baseUrl: "https://source.invalid",
+      sleep: () => Promise.resolve(),
+      random: () => 0,
+      now: () => 1_000_000,
+    });
+
+    await Promise.all([client.get("/a/1/"), client.get("/a/2/"), client.get("/a/3/")]);
+
+    expect(order).toEqual(["start /1/", "start /2/", "start /3/"]);
+    expect(client.requests).toBe(3);
+  });
+
+  it("fails a throttled call at once for a caller someone is waiting on", async () => {
+    const sleeps: number[] = [];
+    const client = createUvsClient({
+      fetch: () => Promise.resolve(json({ detail: "slow down" }, 429)),
+      baseUrl: "https://source.invalid",
+      userAgent: USER_AGENT,
+      waitOnThrottle: false,
+      sleep: (ms) => {
+        sleeps.push(ms);
+        return Promise.resolve();
+      },
+      random: () => 0,
+      now: () => 1_000_000,
+    });
+
+    await expect(client.get("/api/v2/events/1/")).rejects.toMatchObject({ status: 429 });
+    expect(client.requests).toBe(1);
+    expect(sleeps.every((ms) => ms < 30_000)).toBe(true);
+  });
+
+  it.each([200, 403])(
+    "treats an HTML challenge page with status %i as a source block, never a refusal",
+    async (status) => {
+      const { client } = harness([challenge(status)]);
+
+      const error = await client
+        .get("/api/v2/deckbuilder/decks/d1/")
+        .catch((error_: unknown) => error_);
+
+      expect(error).toBeInstanceOf(SourceBlockedError);
+      expect(isPermanentRefusal(error)).toBe(false);
+      expect(client.requests).toBe(2);
+      await expect(client.get("/api/v2/events/1/")).rejects.toBeInstanceOf(SourceBlockedError);
+      expect(client.requests).toBe(2);
+    },
+  );
+
+  it("keeps a plain 403 a permanent refusal", async () => {
+    const { client } = harness([() => json({ detail: "forbidden" }, 403)]);
+
+    const error = await client
+      .get("/api/v2/deckbuilder/decks/d1/")
+      .catch((error_: unknown) => error_);
+
+    expect(isPermanentRefusal(error)).toBe(true);
+    expect(client.requests).toBe(1);
+  });
+
+  it("counts every attempt, so a run's request budget is reported honestly", async () => {
+    const { client } = harness([() => json({})]);
+
+    await client.get("/a/");
+    await client.page("/b/", {}, 1);
+
+    expect(client.requests).toBe(2);
+  });
+});

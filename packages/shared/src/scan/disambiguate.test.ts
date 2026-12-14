@@ -1,0 +1,561 @@
+// 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+import { describe, expect, it } from "vitest";
+
+import type { PrintingIdentity, PrintingSignature } from "./disambiguate";
+import {
+  CODE_SIGNATURE_WIDTH,
+  SIGNATURE_WIDTH,
+  STAMP_SIGNATURE_WIDTH,
+  bestShiftCorrelation,
+  codeStripSignature,
+  discriminativeMargin,
+  printingSignature,
+  resolvePrinting,
+  runPrintingTournament,
+  stampBandSignature,
+  textRegionSignature,
+} from "./disambiguate";
+import type { GrayImage, RgbaImage } from "./types";
+
+function cardWithTextPattern(seed: number, noise = 0): RgbaImage {
+  const width = 63;
+  const height = 88;
+  const data = new Uint8ClampedArray(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const inTextBand = y > height * 0.5;
+      const base = inTextBand ? ((x * (seed + 3) + y * seed) % 41) * 6 : (x + y) % 200;
+      const value = Math.max(0, Math.min(255, base + ((x + y) % 7 <= noise ? 90 : 0)));
+      const i = (y * width + x) * 4;
+      data[i] = value;
+      data[i + 1] = value;
+      data[i + 2] = value;
+      data[i + 3] = 255;
+    }
+  }
+  return { data, width, height };
+}
+
+function fullSizeCard(seed: number): RgbaImage {
+  const width = 384;
+  const height = 528;
+  const data = new Uint8ClampedArray(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const value = ((x * (seed + 3) + y * 13 + ((x * y) % 5)) % 97) * 2;
+      const i = (y * width + x) * 4;
+      data[i] = value;
+      data[i + 1] = value;
+      data[i + 2] = value;
+      data[i + 3] = 255;
+    }
+  }
+  return { data, width, height };
+}
+
+function bandWithStamp(width: number, height: number, stamp: number): GrayImage {
+  const data = new Uint8Array(width * height);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const inStamp =
+        stamp > 0 &&
+        y >= height / 3 &&
+        y < (2 * height) / 3 &&
+        x >= width / 4 &&
+        x < (3 * width) / 4;
+      data[y * width + x] = inStamp
+        ? ((x * (stamp + 2) + y * stamp) % 53) * 4
+        : ((x * 7 + y * 13 + ((x * y) % 5)) % 97) * 2;
+    }
+  }
+  return { data, width, height };
+}
+
+function shifted(signature: GrayImage, offset: number): GrayImage {
+  const { width, height } = signature;
+  const data = new Uint8Array(width * height);
+  for (let y = 0; y < height; y++) {
+    const sy = Math.min(height - 1, Math.max(0, y + offset));
+    for (let x = 0; x < width; x++) {
+      const sx = Math.min(width - 1, Math.max(0, x + offset));
+      data[y * width + x] = signature.data[sy * width + sx]!;
+    }
+  }
+  return { data, width, height };
+}
+
+function blankImage(width: number, height: number): RgbaImage {
+  return { data: new Uint8ClampedArray(width * height * 4), width, height };
+}
+
+describe("band signatures", () => {
+  it.each([
+    ["textRegionSignature", textRegionSignature, cardWithTextPattern(1), SIGNATURE_WIDTH, 24, 96],
+    ["codeStripSignature", codeStripSignature, fullSizeCard(1), CODE_SIGNATURE_WIDTH, 12, 32],
+    ["stampBandSignature", stampBandSignature, fullSizeCard(1), STAMP_SIGNATURE_WIDTH, 16, 44],
+  ])(
+    "%s produces a fixed-width signature for a portrait card",
+    (_name, signatureOf, card, width, minHeight, maxHeight) => {
+      const signature = signatureOf(card);
+      expect(signature?.width).toBe(width);
+      expect(signature?.height).toBeGreaterThanOrEqual(minHeight);
+      expect(signature?.height).toBeLessThanOrEqual(maxHeight);
+    },
+  );
+
+  it.each([
+    ["codeStripSignature", codeStripSignature],
+    ["stampBandSignature", stampBandSignature],
+  ])("%s abstains when the band would need upscaling", (_name, signatureOf) => {
+    expect(signatureOf(cardWithTextPattern(1))).toBeNull();
+  });
+
+  it.each([
+    ["textRegionSignature", textRegionSignature, blankImage(88, 63)],
+    ["codeStripSignature", codeStripSignature, blankImage(528, 384)],
+    ["stampBandSignature", stampBandSignature, blankImage(528, 384)],
+  ])("%s abstains on landscape images", (_name, signatureOf, image) => {
+    expect(signatureOf(image)).toBeNull();
+  });
+});
+
+describe("printingSignature", () => {
+  it("carries all bands at full resolution and only the name band below it", () => {
+    const full = printingSignature(fullSizeCard(1));
+    expect(full?.name).toBeTruthy();
+    expect(full?.code).toBeTruthy();
+    expect(full?.stamp).toBeTruthy();
+    const small = printingSignature(cardWithTextPattern(1));
+    expect(small?.name).toBeTruthy();
+    expect(small?.code).toBeNull();
+    expect(small?.stamp).toBeNull();
+  });
+});
+
+describe("discriminative tournament", () => {
+  const en = bandWithStamp(SIGNATURE_WIDTH, 36, 1);
+  const sc = bandWithStamp(SIGNATURE_WIDTH, 36, 9);
+  const misalignedEn = shifted(en, 2);
+
+  it("recovers a misaligned self-match through the shift search", () => {
+    const best = bestShiftCorrelation(misalignedEn, en);
+    expect(best.score).toBeGreaterThan(0.98);
+    expect(best).toMatchObject({ dx: -2, dy: -2 });
+  });
+
+  it("gives the true printing a positive margin despite misalignment", () => {
+    expect(discriminativeMargin(misalignedEn, en, sc)).toBeGreaterThan(0.2);
+    expect(discriminativeMargin(misalignedEn, sc, en)).toBeLessThan(-0.2);
+  });
+
+  it("returns null for identical references", () => {
+    expect(discriminativeMargin(misalignedEn, en, en)).toBeNull();
+  });
+
+  it("is not blocked by a duplicate render of the winner", () => {
+    const duplicate = { data: Uint8Array.from(en.data), width: en.width, height: en.height };
+    const outcome = runPrintingTournament(
+      misalignedEn,
+      new Map([
+        ["en", en],
+        ["en-duplicate", duplicate],
+        ["sc", sc],
+      ]),
+      0.55,
+      0.15,
+    );
+    expect(outcome.pick?.key === "en" || outcome.pick?.key === "en-duplicate").toBe(true);
+    expect(outcome.pick?.margin).toBeGreaterThan(0.08);
+  });
+
+  it("picks the true printing in the tournament", () => {
+    const outcome = runPrintingTournament(
+      misalignedEn,
+      new Map([
+        ["en", en],
+        ["sc", sc],
+        ["missing", null],
+      ]),
+      0.55,
+      0.15,
+    );
+    expect(outcome.pick?.key).toBe("en");
+    expect(outcome.pick?.margin).toBeGreaterThan(0.08);
+    expect(outcome.evaluatedPairs).toBeGreaterThan(0);
+  });
+
+  it("reports structural blindness when the candidates are indistinguishable", () => {
+    const outcome = runPrintingTournament(
+      misalignedEn,
+      new Map([
+        ["a", en],
+        ["b", en],
+      ]),
+      0.55,
+      0.15,
+    );
+    expect(outcome.pick).toBeNull();
+    expect(outcome.evaluatedPairs).toBe(0);
+    expect(outcome.floored).toEqual(["a", "b"]);
+  });
+});
+
+describe("resolvePrinting", () => {
+  const nameEn = bandWithStamp(SIGNATURE_WIDTH, 36, 1);
+  const nameSc = bandWithStamp(SIGNATURE_WIDTH, 36, 9);
+  const codeOgn = bandWithStamp(CODE_SIGNATURE_WIDTH, 21, 2);
+  const codeUnl = bandWithStamp(CODE_SIGNATURE_WIDTH, 21, 7);
+  const stampPlain = bandWithStamp(STAMP_SIGNATURE_WIDTH, 30, 4);
+  const stampPromo = bandWithStamp(STAMP_SIGNATURE_WIDTH, 30, 11);
+
+  function bands(
+    name: GrayImage,
+    code: GrayImage | null,
+    stamp: GrayImage | null = null,
+  ): PrintingSignature {
+    return { name, code, stamp };
+  }
+
+  function plain(key: string): PrintingIdentity {
+    return { code: key.replace(/^(?:en|sc)-?/u, "") || "ogn", markers: "" };
+  }
+
+  it("resolves by name band alone when it separates everything", () => {
+    const resolution = resolvePrinting(
+      bands(shifted(nameEn, 1), shifted(codeOgn, 1)),
+      new Map([
+        ["en-ogn", bands(nameEn, codeOgn)],
+        ["sc-ogn", bands(nameSc, codeOgn)],
+      ]),
+      plain,
+    );
+    expect(resolution?.key).toBe("en-ogn");
+    expect(resolution?.via).toBe("name");
+    expect(resolution?.indistinguishable).toEqual([]);
+  });
+
+  it("resolves within the name-band class through the code strip", () => {
+    const resolution = resolvePrinting(
+      bands(shifted(nameEn, 1), shifted(codeOgn, 1)),
+      new Map([
+        ["en-ogn", bands(nameEn, codeOgn)],
+        ["en-unl", bands(nameEn, codeUnl)],
+        ["sc-ogn", bands(nameSc, codeOgn)],
+      ]),
+      plain,
+    );
+    expect(resolution?.key).toBe("en-ogn");
+    expect(resolution?.via).toBe("code");
+    expect(resolution?.indistinguishable).toEqual([]);
+  });
+
+  it("resolves a same-language reprint group the name band is blind to", () => {
+    const resolution = resolvePrinting(
+      bands(shifted(nameEn, 1), shifted(codeUnl, 1)),
+      new Map([
+        ["en-ogn", bands(nameEn, codeOgn)],
+        ["en-unl", bands(nameEn, codeUnl)],
+      ]),
+      plain,
+    );
+    expect(resolution?.key).toBe("en-unl");
+    expect(resolution?.via).toBe("code");
+  });
+
+  it("treats a key without an identity as carrying no code evidence", () => {
+    const resolution = resolvePrinting(
+      bands(shifted(nameEn, 1), shifted(codeUnl, 1)),
+      new Map([
+        ["en-ogn", bands(nameEn, codeOgn)],
+        ["en-unl", bands(nameEn, codeUnl)],
+      ]),
+      (key) => (key === "en-ogn" ? plain(key) : undefined),
+    );
+    expect(resolution).toBeNull();
+  });
+
+  it("never compares strips of printings sharing a collector code", () => {
+    const resolution = resolvePrinting(
+      bands(shifted(nameEn, 1), shifted(codeOgn, 1)),
+      new Map([
+        ["en-ogn", bands(nameEn, codeOgn)],
+        ["sc-ogn", bands(nameEn, codeUnl)],
+      ]),
+      plain,
+    );
+    expect(resolution).toBeNull();
+  });
+
+  it("keeps the name pick when the code strip cannot separate the class", () => {
+    const resolution = resolvePrinting(
+      bands(shifted(nameEn, 1), shifted(codeOgn, 1)),
+      new Map([
+        ["en-a", bands(nameEn, codeOgn)],
+        ["en-b", bands(nameEn, codeOgn)],
+        ["sc-a", bands(nameSc, codeOgn)],
+      ]),
+      () => ({ code: "shared-code", markers: "" }),
+    );
+    expect(resolution?.via).toBe("name");
+    expect(resolution?.key === "en-a" || resolution?.key === "en-b").toBe(true);
+    expect(resolution?.indistinguishable.length).toBe(1);
+  });
+
+  it("abstains outright when no candidate clears the name floor", () => {
+    const garbage = bandWithStamp(SIGNATURE_WIDTH, 36, 0);
+    for (let i = 0; i < garbage.data.length; i++) {
+      garbage.data[i] = (i * 31) % 251;
+    }
+    const resolution = resolvePrinting(
+      bands(garbage, shifted(codeOgn, 1)),
+      new Map([
+        ["en-ogn", bands(nameEn, codeOgn)],
+        ["en-unl", bands(nameEn, codeUnl)],
+      ]),
+      plain,
+    );
+    expect(resolution).toBeNull();
+  });
+
+  function markersOf(key: string): string | undefined {
+    if (key.endsWith("-mixed")) {
+      return undefined;
+    }
+    return key.endsWith("-promo") ? "promo" : "";
+  }
+
+  function sharedCode(key: string): PrintingIdentity {
+    return { code: "shared-code", markers: markersOf(key) };
+  }
+
+  it("resolves a same-code marker pair through the stamp band", () => {
+    const resolution = resolvePrinting(
+      bands(shifted(nameEn, 1), shifted(codeOgn, 1), shifted(stampPromo, 1)),
+      new Map([
+        ["en-base", bands(nameEn, codeOgn, stampPlain)],
+        ["en-promo", bands(nameEn, codeOgn, stampPromo)],
+      ]),
+      sharedCode,
+    );
+    expect(resolution?.key).toBe("en-promo");
+    expect(resolution?.via).toBe("stamp");
+  });
+
+  it("never resolves to the unmarked printing through the stamp band", () => {
+    const resolution = resolvePrinting(
+      bands(shifted(nameEn, 1), shifted(codeOgn, 1), shifted(stampPlain, 1)),
+      new Map([
+        ["en-base", bands(nameEn, codeOgn, stampPlain)],
+        ["en-promo", bands(nameEn, codeOgn, stampPromo)],
+        ["sc-base", bands(nameSc, codeOgn, stampPlain)],
+      ]),
+      sharedCode,
+    );
+    expect(resolution?.key).toBe("en-base");
+    expect(resolution?.via).toBe("name");
+    expect(resolution?.indistinguishable).not.toContain("en-promo");
+  });
+
+  it("takes the unmarked printing from the stamp band when the name band compares nothing", () => {
+    const resolution = resolvePrinting(
+      bands(shifted(nameEn, 1), shifted(codeOgn, 1), shifted(stampPlain, 1)),
+      new Map([
+        ["en-base", bands(nameEn, codeOgn, stampPlain)],
+        ["en-promo", bands(nameEn, codeOgn, stampPromo)],
+      ]),
+      (key) => ({ ...sharedCode(key), language: "en" }),
+    );
+    expect(resolution?.key).toBe("en-base");
+    expect(resolution?.via).toBe("stamp");
+  });
+
+  it("leaves a weak promo stamp to the unmarked default", () => {
+    const blurred: GrayImage = {
+      ...stampPromo,
+      data: stampPromo.data.map((value, index) =>
+        Math.round(value * 0.6 + (stampPlain.data[index] ?? 0) * 0.4),
+      ),
+    };
+    const resolution = resolvePrinting(
+      bands(shifted(nameEn, 1), shifted(codeOgn, 1), blurred),
+      new Map([
+        ["en-base", bands(nameEn, codeOgn, stampPlain)],
+        ["en-promo", bands(nameEn, codeOgn, stampPromo)],
+        ["sc-base", bands(nameSc, codeOgn, stampPlain)],
+      ]),
+      sharedCode,
+    );
+    expect(resolution?.key).toBe("en-base");
+  });
+
+  it("stays open when every printing the name band left is marked", () => {
+    const resolution = resolvePrinting(
+      bands(shifted(nameEn, 1), shifted(codeOgn, 1), shifted(stampPlain, 1)),
+      new Map([
+        ["en-promo", bands(nameEn, codeOgn, stampPromo)],
+        ["en-summoner", bands(nameEn, codeOgn, stampPlain)],
+        ["sc-base", bands(nameSc, codeOgn, stampPlain)],
+      ]),
+      (key) => ({ code: "shared-code", markers: key.startsWith("sc") ? "" : key.slice(3) }),
+    );
+    expect(resolution).toBeNull();
+  });
+
+  it("never compares stamps of printings sharing a marker set", () => {
+    const resolution = resolvePrinting(
+      bands(shifted(nameEn, 1), shifted(codeOgn, 1), shifted(stampPlain, 1)),
+      new Map([
+        ["en-base", bands(nameEn, codeOgn, stampPlain)],
+        ["en-other", bands(nameEn, codeOgn, stampPromo)],
+      ]),
+      () => ({ code: "shared-code", markers: "" }),
+    );
+    expect(resolution).toBeNull();
+  });
+
+  it("treats a mixed-marker render as carrying no stamp evidence", () => {
+    const resolution = resolvePrinting(
+      bands(shifted(nameEn, 1), shifted(codeOgn, 1), shifted(stampPromo, 1)),
+      new Map([
+        ["en-mixed", bands(nameEn, codeOgn, stampPlain)],
+        ["en-promo", bands(nameEn, codeOgn, stampPromo)],
+      ]),
+      sharedCode,
+    );
+    expect(resolution).toBeNull();
+  });
+
+  it("stays open when the name band's class carries no marker sets", () => {
+    const resolution = resolvePrinting(
+      bands(shifted(nameEn, 1), shifted(codeOgn, 1), shifted(stampPlain, 1)),
+      new Map([
+        ["en-a", bands(nameEn, codeOgn, stampPlain)],
+        ["en-b", bands(nameEn, codeOgn, stampPlain)],
+        ["sc-base", bands(nameSc, codeOgn, stampPlain)],
+      ]),
+      (key) => ({ code: "shared-code", markers: key.startsWith("sc") ? "" : undefined }),
+    );
+    expect(resolution).toBeNull();
+  });
+
+  it("never compares stamps of two differently-marked variants", () => {
+    const resolution = resolvePrinting(
+      bands(shifted(nameEn, 1), shifted(codeOgn, 1), shifted(stampPromo, 1)),
+      new Map([
+        ["en-summoner", bands(nameEn, codeOgn, stampPromo)],
+        ["en-champion", bands(nameEn, codeOgn, stampPlain)],
+      ]),
+      (key) => ({
+        code: "shared-code",
+        markers: key.endsWith("-summoner") ? "summoner" : "champion+summoner",
+      }),
+    );
+    expect(resolution).toBeNull();
+  });
+
+  it("treats known-equal languages as carrying no name evidence", () => {
+    const provenanceA = bandWithStamp(SIGNATURE_WIDTH, 36, 1);
+    const provenanceB = bandWithStamp(SIGNATURE_WIDTH, 36, 5);
+    const resolution = resolvePrinting(
+      bands(shifted(provenanceA, 1), null, shifted(stampPromo, 1)),
+      new Map([
+        ["en-base", bands(provenanceB, null, stampPlain)],
+        ["en-promo", bands(provenanceA, null, stampPromo)],
+      ]),
+      (key) => ({ markers: markersOf(key), language: "EN" }),
+    );
+    expect(resolution?.key).toBe("en-promo");
+    expect(resolution?.via).toBe("stamp");
+  });
+
+  it("compares name bands when a label carries no language", () => {
+    const provenanceA = bandWithStamp(SIGNATURE_WIDTH, 36, 1);
+    const provenanceB = bandWithStamp(SIGNATURE_WIDTH, 36, 5);
+    const resolution = resolvePrinting(
+      bands(shifted(provenanceA, 1), null, shifted(stampPromo, 1)),
+      new Map([
+        ["en-base", bands(provenanceB, null, stampPlain)],
+        ["en-promo", bands(provenanceA, null, stampPromo)],
+      ]),
+      (key) => ({ markers: markersOf(key), language: key === "en-base" ? undefined : "EN" }),
+    );
+    expect(resolution?.key).toBe("en-promo");
+    expect(resolution?.via).toBe("name");
+  });
+
+  it("still separates languages when the language lookup is present", () => {
+    const resolution = resolvePrinting(
+      bands(shifted(nameEn, 1), null, null),
+      new Map([
+        ["en-ogn", bands(nameEn, null, null)],
+        ["sc-ogn", bands(nameSc, null, null)],
+      ]),
+      (key) => ({ markers: "", language: key.startsWith("en-") ? "EN" : "SC" }),
+    );
+    expect(resolution?.key).toBe("en-ogn");
+    expect(resolution?.via).toBe("name");
+  });
+
+  it("prefers code evidence over the stamp band when codes differ", () => {
+    const resolution = resolvePrinting(
+      bands(shifted(nameEn, 1), shifted(codeUnl, 1), shifted(stampPromo, 1)),
+      new Map([
+        ["en-ogn", bands(nameEn, codeOgn, stampPlain)],
+        ["en-unl-promo", bands(nameEn, codeUnl, stampPromo)],
+      ]),
+      (key) => ({ ...plain(key), markers: markersOf(key) }),
+    );
+    expect(resolution?.key).toBe("en-unl-promo");
+    expect(resolution?.via).toBe("code");
+  });
+
+  it("leaves a marked printing that only weak code evidence names to the regular one", () => {
+    const blurred: GrayImage = {
+      ...codeUnl,
+      data: codeUnl.data.map((value, index) =>
+        Math.round(value * 0.52 + (codeOgn.data[index] ?? 0) * 0.48),
+      ),
+    };
+    const resolution = resolvePrinting(
+      bands(shifted(nameEn, 1), blurred, shifted(stampPlain, 1)),
+      new Map([
+        ["en-ogn", bands(nameEn, codeOgn, stampPlain)],
+        ["en-unl-promo", bands(nameEn, codeUnl, stampPromo)],
+      ]),
+      (key) => ({ ...plain(key), markers: markersOf(key) }),
+    );
+    expect(resolution?.key).not.toBe("en-unl-promo");
+  });
+
+  it("does not let the stamp band decide when name evidence exists but is ambiguous", () => {
+    const between = bandWithStamp(SIGNATURE_WIDTH, 36, 0);
+    for (let i = 0; i < between.data.length; i++) {
+      between.data[i] = Math.round((nameEn.data[i]! + nameSc.data[i]!) / 2);
+    }
+    const resolution = resolvePrinting(
+      bands(between, null, shifted(stampPromo, 1)),
+      new Map([
+        ["en-promo", bands(nameEn, null, stampPromo)],
+        ["sc-base", bands(nameSc, null, stampPlain)],
+      ]),
+      (key) => ({ markers: markersOf(key) }),
+    );
+    expect(resolution).toBeNull();
+  });
+
+  it("does not let the code strip decide when name evidence exists but is ambiguous", () => {
+    const between = bandWithStamp(SIGNATURE_WIDTH, 36, 0);
+    for (let i = 0; i < between.data.length; i++) {
+      between.data[i] = Math.round((nameEn.data[i]! + nameSc.data[i]!) / 2);
+    }
+    const resolution = resolvePrinting(
+      bands(between, shifted(codeOgn, 1)),
+      new Map([
+        ["en-ogn", bands(nameEn, codeOgn)],
+        ["sc-unl", bands(nameSc, codeUnl)],
+      ]),
+      plain,
+    );
+    expect(resolution).toBeNull();
+  });
+});

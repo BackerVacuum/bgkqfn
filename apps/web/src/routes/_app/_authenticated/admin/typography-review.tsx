@@ -1,0 +1,13 @@
+// 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+import { createFileRoute } from "@tanstack/react-router";
+
+import { AdminPending } from "@/features/admin/components/admin-route-components";
+import { typographyReviewQueryOptions } from "@/features/admin/lib/typography-review-queries";
+import { adminSeoHead } from "@/lib/seo";
+
+export const Route = createFileRoute("/_app/_authenticated/admin/typography-review")({
+  head: () => adminSeoHead("Typography"),
+  loader: ({ context }) =>
+    context.queryClient.query({ ...typographyReviewQueryOptions, staleTime: "static" }),
+  pendingComponent: AdminPending,
+});

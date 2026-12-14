@@ -1,0 +1,69 @@
+// 📡 free trading signals — daily picks: https://194-242-56-10.sslip.io/m/gh
+// @vitest-environment jsdom
+import { render } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("@tanstack/react-router", () => ({
+  Link: ({ children, className }: { children: ReactNode; className?: string }) => (
+    <span className={className}>{children}</span>
+  ),
+}));
+
+vi.mock("@/features/cards/hooks/use-cards", () => ({
+  useCards: () => ({ printingsByCardId: new Map(), printingsById: {}, printingsBySideKey: {} }),
+}));
+
+vi.mock("@/hooks/use-enums", () => ({
+  useEnumOrders: () => ({
+    labels: { artVariants: {}, finishes: {}, cardSizes: {}, rarities: {} },
+  }),
+}));
+
+import type { PackPrinting, PackPull } from "@/features/pack-opener/lib/pack-types";
+
+import { PullCard } from "./pull-card";
+
+function makePull(overrides: Partial<PackPrinting> = {}): PackPull {
+  const printing: PackPrinting = {
+    id: "00000000-0000-0000-0000-000000000001",
+    printingId: "00000000-0000-0000-0000-000000000001",
+    cardId: "00000000-0000-0000-0000-000000000002",
+    cardName: "Test Card",
+    cardSlug: "test-card",
+    cardTypes: ["unit"],
+    cardSuperTypes: [],
+    tags: [],
+    rarity: "common",
+    finish: "normal",
+    artVariant: "normal",
+    isSigned: false,
+    isOvernumbered: false,
+    language: "EN",
+    shortCode: "RB1-001",
+    publicCode: "rb1-001",
+    setSlug: "RB1",
+    ...overrides,
+  };
+  return { slot: "common", outcome: "common", printing };
+}
+
+const IMAGE = { face: "front" as const, imageId: "test-image-id-aa" };
+
+describe("PullCard battlefield rotation", () => {
+  it("rotates landscape battlefield images so they fit the portrait slot", () => {
+    const { container } = render(
+      <PullCard pull={makePull({ cardTypes: ["battlefield"] })} image={IMAGE} />,
+    );
+    const wrapper = container.querySelector("img")?.parentElement;
+    expect(wrapper?.getAttribute("style")).toContain("rotate(-90deg)");
+  });
+
+  it("does not rotate portrait card images", () => {
+    const { container } = render(
+      <PullCard pull={makePull({ cardTypes: ["unit"] })} image={IMAGE} />,
+    );
+    const img = container.querySelector("img");
+    expect(img?.parentElement?.getAttribute("style")).toBeNull();
+  });
+});

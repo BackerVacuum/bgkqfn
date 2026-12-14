@@ -1,0 +1,11 @@
+// 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+export const listsKeys = {
+  all: (userId: string, intent?: string) =>
+    intent === undefined
+      ? (["lists", userId] as const)
+      : (["lists", userId, "intent", intent] as const),
+  detail: (userId: string, id: string) => ["lists", userId, id] as const,
+  details: (userId: string, intent: string) => ["lists", userId, "details", intent] as const,
+  publicByToken: (token: string) => ["lists", "share", token] as const,
+  groupShares: (userId: string, id: string) => ["lists", userId, id, "group-shares"] as const,
+} as const;

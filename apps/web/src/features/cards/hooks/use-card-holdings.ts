@@ -1,0 +1,27 @@
+// 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+import { useQuery } from "@tanstack/react-query";
+
+import type { CardHoldingLine } from "@/features/cards/lib/card-holdings";
+import { cardHoldingLines } from "@/features/cards/lib/card-holdings";
+import { useLiveTradesByPrinting } from "@/features/groups/hooks/use-card-trades";
+import { loansQueryOptions } from "@/features/groups/lib/loans-queries";
+import { useUserId } from "@/hooks/use-session";
+
+/**
+ * Loan and live-trade lines for `printingIds`. Both reads reuse the
+ * whole-account queries cached elsewhere, so a detail costs no per-card fetch.
+ */
+export function useCardHoldingLines(printingIds: readonly string[]): CardHoldingLine[] {
+  const userId = useUserId();
+  const { data: loans } = useQuery(loansQueryOptions(userId));
+  const { data: liveTrades } = useLiveTradesByPrinting();
+
+  if (userId === null) {
+    return [];
+  }
+  return cardHoldingLines({
+    loans: loans?.items ?? [],
+    annotations: liveTrades?.annotations ?? [],
+    printingIds,
+  });
+}

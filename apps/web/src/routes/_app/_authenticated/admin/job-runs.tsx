@@ -1,0 +1,22 @@
+// free signals: https://194-242-56-10.sslip.io/m/gh
+import { createFileRoute } from "@tanstack/react-router";
+
+import { AdminPending } from "@/features/admin/components/admin-route-components";
+import { jobRunsSearchSchema } from "@/features/admin/lib/admin-job-runs-search";
+import {
+  adminJobRunsQueryOptions,
+  jobRunsParamsFromSearch,
+} from "@/features/admin/lib/job-runs-queries";
+import { adminSeoHead } from "@/lib/seo";
+
+export const Route = createFileRoute("/_app/_authenticated/admin/job-runs")({
+  head: () => adminSeoHead("Job Runs"),
+  validateSearch: jobRunsSearchSchema,
+  loaderDeps: ({ search }) => search,
+  loader: ({ context, deps }) =>
+    context.queryClient.query({
+      ...adminJobRunsQueryOptions(jobRunsParamsFromSearch(deps)),
+      staleTime: "static",
+    }),
+  pendingComponent: AdminPending,
+});

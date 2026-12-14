@@ -1,0 +1,178 @@
+// 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+import { countPrintings } from "@openrift/shared/printing-side";
+import type { Printing } from "@openrift/shared/types/catalog";
+import { Link } from "@tanstack/react-router";
+
+import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty";
+import { TextLink } from "@/components/ui/text-link";
+import { useCardBrowserLayoutOffsets } from "@/features/cards/components/card-browser-layout";
+import { GroupJumpLabel } from "@/features/cards/components/group-jump-label";
+import { CompactSection } from "@/features/cards/components/promo-compact-section";
+import { PromoPrintingsSection } from "@/features/cards/components/promo-printings-section";
+import type { RenderedSectionProps } from "@/features/cards/components/promo-section-grid";
+import { buildGridProps } from "@/features/cards/components/promo-section-grid";
+import { useActiveSection } from "@/features/cards/hooks/use-active-section";
+import type { CardThumbnailDisplay } from "@/features/cards/hooks/use-card-thumbnail-display";
+import { useResponsiveColumns } from "@/features/cards/hooks/use-responsive-columns";
+import type { PromoGrouping } from "@/features/cards/lib/promo-groupings";
+import type { ChannelRenderItem, FlatRenderItem } from "@/features/cards/lib/promo-sections";
+import { useGridViewportStore } from "@/features/cards/stores/grid-viewport-store";
+import type { DisplayMode } from "@/lib/sanitize-preferences";
+import { m } from "@/paraglide/messages.js";
+import { useDisplayStore } from "@/stores/display-store";
+
+interface PromoSectionsContentProps {
+  grouping: PromoGrouping;
+  channelRenderItems: ChannelRenderItem[];
+  flatRenderItems: FlatRenderItem[];
+  hasContent: boolean;
+  hasActiveFilters: boolean;
+  viewMode: DisplayMode;
+  showImages: boolean;
+  display: CardThumbnailDisplay;
+  ownedCounts: Record<string, number> | undefined;
+  onCardClick: (printing: Printing) => void;
+  sortPrintings: (printings: Printing[]) => Printing[];
+  setNameBySlug: Map<string, string>;
+}
+
+export function PromoSectionsContent({
+  grouping,
+  channelRenderItems,
+  flatRenderItems,
+  hasContent,
+  hasActiveFilters,
+  viewMode,
+  showImages,
+  display,
+  ownedCounts,
+  onCardClick,
+  sortPrintings,
+  setNameBySlug,
+}: PromoSectionsContentProps) {
+  const { stickyOffset } = useCardBrowserLayoutOffsets();
+
+  const maxColumns = useDisplayStore((s) => s.maxColumns);
+  const setAutoColumns = useGridViewportStore((s) => s.setAutoColumns);
+  const { containerRef, columns, containerWidth, measured } = useResponsiveColumns(
+    maxColumns,
+    setAutoColumns,
+  );
+  // Resolved once and spread onto every section grid, so the column count and
+  // the gap can't drift apart between sections.
+  const sectionGrid = buildGridProps(columns, containerWidth, measured);
+
+  const sectionEntries: { id: string; label: string; count: number }[] =
+    grouping === "channel"
+      ? channelRenderItems.map((item) => ({
+          id: item.sectionId,
+          label: item.title,
+          count: item.node.localPrintingCount,
+        }))
+      : flatRenderItems.map((item) => ({
+          id: item.sectionId,
+          label: item.title,
+          count: countPrintings(item.section.printings),
+        }));
+  const sectionProps: RenderedSectionProps = {
+    stickyOffset,
+    viewMode,
+    showImages,
+    display,
+    grid: sectionGrid,
+    onCardClick,
+    ownedCounts,
+    sortPrintings,
+    setNameBySlug,
+  };
+  const activeSectionId = useActiveSection(sectionEntries, stickyOffset);
+  const activeSection = sectionEntries.find((entry) => entry.id === activeSectionId) ?? null;
+
+  const handlePillClick = () => {
+    if (!activeSection) {
+      return;
+    }
+    // oxlint-disable-next-line unicorn/prefer-query-selector -- ids derive from channel ids that may start with a digit; getElementById skips CSS-escape gymnastics.
+    const el = document.getElementById(activeSection.id);
+    if (!el) {
+      return;
+    }
+    // Must land exactly at stickyOffset, matching CardGrid's scrollToGroup.
+    const top = el.getBoundingClientRect().top + globalThis.scrollY - stickyOffset;
+    globalThis.scrollTo({ top, behavior: "auto" });
+  };
+
+  return (
+    <>
+      {/* h-0 keeps the pill out of layout flow (it hovers over the first row);
+          z-20 keeps it above hovered cards, which elevate to z-10. */}
+      <div className="sticky z-20 h-0" style={{ top: `${stickyOffset}px` }}>
+        {activeSection && (
+          <div className="flex justify-center pt-2">
+            <GroupJumpLabel
+              name={activeSection.label}
+              count={activeSection.count}
+              pill="glass"
+              onClick={handlePillClick}
+            />
+          </div>
+        )}
+      </div>
+
+      {/* Single wrapper so useResponsiveColumns' ResizeObserver stays wired
+          across the channel/flat branch swap below. */}
+      <div ref={containerRef}>
+        {hasContent ? (
+          grouping === "channel" ? (
+            <div className="space-y-10">
+              {channelRenderItems.map((item) =>
+                item.kind === "leaf" ? (
+                  <PromoPrintingsSection
+                    key={item.sectionId}
+                    sectionId={item.sectionId}
+                    title={item.title}
+                    printings={item.node.printings}
+                    description={item.node.channel.description}
+                    parentAnchorIds={item.parentAnchorIds}
+                    {...sectionProps}
+                  />
+                ) : (
+                  <CompactSection key={item.sectionId} item={item} {...sectionProps} />
+                ),
+              )}
+            </div>
+          ) : (
+            <div className="space-y-10">
+              {flatRenderItems.map((item) => (
+                <PromoPrintingsSection
+                  key={item.sectionId}
+                  sectionId={item.sectionId}
+                  title={item.title}
+                  printings={item.section.printings}
+                  showChannel
+                  {...sectionProps}
+                />
+              ))}
+            </div>
+          )
+        ) : (
+          <Empty>
+            <EmptyHeader>
+              <EmptyDescription>
+                {hasActiveFilters ? (
+                  m.promos_no_match()
+                ) : (
+                  <>
+                    {m.promos_empty()}{" "}
+                    <TextLink render={<Link to="/contribute" />}>{m.promos_suggest_one()}</TextLink>
+                    .
+                  </>
+                )}
+              </EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        )}
+      </div>
+    </>
+  );
+}

@@ -1,0 +1,437 @@
+// 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+import { getOrientation } from "@openrift/shared/card-orientation";
+import { uniquePrintings } from "@openrift/shared/printing-side";
+import type { Marketplace } from "@openrift/shared/types/pricing";
+import { Link } from "@tanstack/react-router";
+import { CheckIcon, PuzzleIcon, ShoppingCartIcon, XIcon } from "lucide-react";
+import { useState } from "react";
+import { toast } from "sonner";
+
+import { Heading } from "@/components/heading";
+import { MarketplaceLink } from "@/components/marketplace-link";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { Callout } from "@/components/ui/callout";
+import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty";
+import {
+  Field,
+  FieldContent,
+  FieldDescription,
+  FieldLabel,
+  FieldTitle,
+} from "@/components/ui/field";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { RowList, RowListItem } from "@/components/ui/row-list";
+import { SimpleSelect } from "@/components/ui/simple-select";
+import { TextLink } from "@/components/ui/text-link";
+import { CardArtThumb } from "@/features/cards/components/card-art-thumb";
+import { useCards } from "@/features/cards/hooks/use-cards";
+import { useMarketplaceLinks } from "@/features/cards/hooks/use-marketplace-links";
+import { usePrices } from "@/features/cards/hooks/use-prices";
+import { usePrintingVariantText } from "@/features/cards/hooks/use-printing-variant-text";
+import { frontImageId, printingDisplayName } from "@/features/cards/lib/card-meta";
+import { useMarkOrdered } from "@/features/groups/hooks/use-mark-ordered";
+import type { BuyCartItem } from "@/features/groups/lib/buy-cart";
+import { cartCopyCount, cartPurchaseItems, cartTotal } from "@/features/groups/lib/buy-cart";
+import { tradePrinting } from "@/features/groups/lib/trade-printing";
+import type { WantedCard } from "@/features/groups/lib/wanted-cards";
+import { BUY_CART_MARKETPLACES, useBuyCartStore } from "@/features/groups/stores/buy-cart-store";
+import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
+import { formatterForMarketplace } from "@/lib/format";
+import {
+  marketplaceCartLabel,
+  marketplaceHandoff,
+  marketplaceUnlistedNote,
+} from "@/lib/marketplace-handoff";
+import { cn } from "@/lib/utils";
+import { m } from "@/paraglide/messages.js";
+
+function marketplaceName(marketplace: Marketplace): string {
+  return {
+    cardtrader: m.trades_buy_market_cardtrader(),
+    cardmarket: m.trades_buy_market_cardmarket(),
+    cardnexus: m.trades_buy_market_cardnexus(),
+    tcgplayer: m.trades_buy_market_tcgplayer(),
+  }[marketplace];
+}
+
+function marketplaceHow(marketplace: Marketplace): string {
+  return {
+    cardtrader: m.trades_buy_how_cardtrader(),
+    cardmarket: m.trades_buy_how_cardmarket(),
+    cardnexus: m.trades_buy_how_cardnexus(),
+    tcgplayer: m.trades_buy_how_tcgplayer(),
+  }[marketplace];
+}
+
+function BuyCartPrintingSelect({
+  item,
+  name,
+  priceOf,
+  onPrintingChange,
+}: {
+  item: BuyCartItem;
+  name: string;
+  priceOf: (printingId: string) => string | null;
+  onPrintingChange: (printingId: string) => void;
+}) {
+  const { printingsByCardId } = useCards();
+  const variantText = usePrintingVariantText();
+  const printings = uniquePrintings(printingsByCardId.get(item.cardId) ?? []);
+  if (!item.key.startsWith("card:") || printings.length < 2) {
+    return null;
+  }
+  const items = printings.map((printing) => {
+    const price = priceOf(printing.printingId);
+    return {
+      value: printing.printingId,
+      label: [variantText(printing, printings), ...(price === null ? [] : [price])].join(" · "),
+    };
+  });
+  return (
+    <SimpleSelect
+      items={items}
+      value={item.printingId}
+      onChange={onPrintingChange}
+      label={m.trades_buy_printing({ name })}
+      size="sm"
+      className="w-full"
+    />
+  );
+}
+
+function CartRow({
+  item,
+  price,
+  priceOf,
+  onRemove,
+  onPrintingChange,
+}: {
+  item: BuyCartItem;
+  price: string | null;
+  priceOf: (printingId: string) => string | null;
+  onRemove: () => void;
+  onPrintingChange: (printingId: string) => void;
+}) {
+  const { printingsById, printingsByCardId } = useCards();
+  const printing = tradePrinting(item, printingsByCardId, printingsById);
+  const name = printing === undefined ? "" : printingDisplayName(printing);
+  return (
+    <RowListItem>
+      <CardArtThumb
+        imageId={frontImageId(printing)}
+        alt=""
+        landscape={printing !== undefined && getOrientation(printing.card.types) === "landscape"}
+        className="w-7 shrink-0 rounded-sm"
+      />
+      <span className="flex min-w-0 flex-1 flex-col gap-1">
+        <span className="truncate">
+          {item.quantity > 1 ? `${item.quantity}× ` : ""}
+          {name}
+        </span>
+        <BuyCartPrintingSelect
+          item={item}
+          name={name}
+          priceOf={priceOf}
+          onPrintingChange={onPrintingChange}
+        />
+      </span>
+      {price === null ? null : (
+        <span className="text-muted-foreground text-sm tabular-nums">{price}</span>
+      )}
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label={m.trades_buy_remove({ name })}
+        onClick={onRemove}
+      >
+        <XIcon />
+      </Button>
+    </RowListItem>
+  );
+}
+
+function HandoffButton({
+  marketplace,
+  items,
+  nameOf,
+}: {
+  marketplace: Marketplace;
+  items: readonly BuyCartItem[];
+  nameOf: (item: BuyCartItem) => string;
+}) {
+  const { copy } = useCopyToClipboard();
+  const { printingsById } = useCards();
+  const directCart = marketplace === "tcgplayer" || marketplace === "cardnexus";
+  const { data: marketplaceInfo } = useMarketplaceLinks(
+    directCart ? items.map((item) => item.printingId) : [],
+  );
+  const handoff = marketplaceHandoff(
+    marketplace,
+    cartPurchaseItems(items).map((item) => ({
+      printingId: item.printingId,
+      quantity: item.quantity,
+      name: nameOf(item),
+      language: printingsById[item.printingId]?.language,
+      finish: printingsById[item.printingId]?.finish,
+    })),
+    (printingId) => marketplaceInfo?.links[printingId]?.[marketplace].productId,
+  );
+  const className = cn(buttonVariants(), "w-full");
+
+  if (handoff.kind === "cart") {
+    const cta = marketplaceCartLabel(handoff.marketplace, handoff.sent);
+    const unlistedNote = marketplaceUnlistedNote(handoff.marketplace, handoff.unlisted);
+    if (marketplaceInfo === undefined || handoff.sent === 0) {
+      return (
+        <>
+          <Button className="w-full" disabled>
+            <ShoppingCartIcon />
+            {marketplaceCartLabel(handoff.marketplace, cartCopyCount(items))}
+          </Button>
+          {marketplaceInfo === undefined ? null : (
+            <p className="text-muted-foreground text-sm">{unlistedNote}</p>
+          )}
+        </>
+      );
+    }
+    return (
+      <>
+        <MarketplaceLink marketplace={marketplace} href={handoff.href} className={className}>
+          <ShoppingCartIcon />
+          {cta}
+        </MarketplaceLink>
+        <p className="text-muted-foreground text-sm">
+          {handoff.marketplace === "tcgplayer"
+            ? m.trades_buy_note_tcgplayer()
+            : m.trades_buy_note_cardnexus()}
+        </p>
+        {handoff.unlisted > 0 ? (
+          <p className="text-muted-foreground text-sm">{unlistedNote}</p>
+        ) : null}
+      </>
+    );
+  }
+
+  const copyList = async () => {
+    const copied = await copy(handoff.text);
+    if (copied) {
+      toast.success(m.trades_buy_list_copied());
+    } else {
+      toast.error(m.trades_buy_copy_failed());
+    }
+  };
+  return (
+    <>
+      <MarketplaceLink
+        marketplace={marketplace}
+        href={handoff.href}
+        className={className}
+        onClick={() => void copyList()}
+      >
+        <ShoppingCartIcon />
+        {handoff.marketplace === "cardmarket"
+          ? m.trades_buy_cta_cardmarket()
+          : m.trades_buy_cta_cardtrader()}
+      </MarketplaceLink>
+      <p className="text-muted-foreground text-sm">
+        {handoff.marketplace === "cardmarket"
+          ? m.trades_buy_note_cardmarket()
+          : m.trades_buy_note_cardtrader()}{" "}
+        <Button
+          variant="link"
+          className="h-auto p-0 align-baseline"
+          onClick={() => void copyList()}
+        >
+          {m.trades_buy_copy_again()}
+        </Button>
+      </p>
+    </>
+  );
+}
+
+function ExtensionTip() {
+  return (
+    <Callout variant="inset" className="flex gap-3">
+      <PuzzleIcon className="text-info mt-0.5 size-4 shrink-0" />
+      <div className="flex flex-col gap-1">
+        <p className="font-medium">{m.trades_buy_extension_title()}</p>
+        <p className="text-muted-foreground text-sm">{m.trades_buy_extension_body()}</p>
+        <TextLink
+          className="self-start text-sm"
+          render={<Link to="/help/$slug" params={{ slug: "browser-extension" }} />}
+        >
+          {m.trades_buy_extension_link()}
+        </TextLink>
+      </div>
+    </Callout>
+  );
+}
+
+export function BuyCartPanel({
+  userId,
+  items,
+  wantedByKey,
+  wantedReady,
+}: {
+  userId: string;
+  items: readonly BuyCartItem[];
+  wantedByKey: ReadonlyMap<string, WantedCard>;
+  wantedReady: boolean;
+}) {
+  const { printingsById, printingsByCardId } = useCards();
+  const prices = usePrices();
+  const formatPrice = formatterForMarketplace("cardtrader");
+  const marketplace = useBuyCartStore((state) => state.marketplace);
+  const setMarketplace = useBuyCartStore((state) => state.setMarketplace);
+  const removeItems = useBuyCartStore((state) => state.removeItems);
+  const setPrinting = useBuyCartStore((state) => state.setPrinting);
+  const clear = useBuyCartStore((state) => state.clear);
+  const { markOrdered, pending, orderedCollection, ready } = useMarkOrdered();
+  const [filed, setFiled] = useState<number | null>(null);
+
+  const priceValue = (printingId: string) => prices.get(printingId, "cardtrader");
+  const priceOf = (printingId: string): string | null => {
+    const value = priceValue(printingId);
+    return value === undefined ? null : formatPrice(value);
+  };
+  const nameOf = (item: BuyCartItem): string => {
+    const printing = tradePrinting(item, printingsByCardId, printingsById);
+    return printing === undefined ? "" : printingDisplayName(printing);
+  };
+  const { total, unpriced } = cartTotal(items, priceValue);
+  const count = cartCopyCount(items);
+
+  const fileOrder = async () => {
+    const done = await markOrdered(items, wantedByKey);
+    if (done) {
+      setFiled(count);
+      clear(userId);
+    }
+  };
+
+  return (
+    <aside
+      id="cart"
+      aria-label={m.trades_buy_cart_title()}
+      className="bg-card flex flex-col gap-5 rounded-xl border p-4 lg:sticky lg:top-[calc(var(--header-height)+5rem)]"
+    >
+      <div className="flex items-center gap-2">
+        <ShoppingCartIcon className="size-5" />
+        <Heading level={2} className="flex-1">
+          {m.trades_buy_cart_title()}
+        </Heading>
+        <span className="text-muted-foreground text-sm">{m.common_cards({ count })}</span>
+      </div>
+
+      {filed === null ? null : (
+        <Callout className="bg-success-soft flex flex-col gap-2 border-transparent">
+          <p className="text-success flex items-center gap-2 font-medium">
+            <CheckIcon className="size-4" />
+            {m.trades_buy_filed_title({
+              count: filed,
+              collection: orderedCollection?.name ?? m.trades_buy_ordered_collection_name(),
+            })}
+          </p>
+          <p className="text-sm">{m.trades_buy_filed_body()}</p>
+          {orderedCollection === undefined ? null : (
+            <TextLink
+              className="self-start text-sm"
+              render={
+                <Link
+                  to="/collections/$collectionId"
+                  params={{ collectionId: orderedCollection.id }}
+                />
+              }
+            >
+              {m.trades_buy_open_collection()}
+            </TextLink>
+          )}
+        </Callout>
+      )}
+
+      {items.length === 0 ? (
+        filed === null ? (
+          <Empty>
+            <EmptyHeader>
+              <EmptyDescription>{m.trades_buy_cart_empty()}</EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        ) : null
+      ) : (
+        <>
+          <div className="flex flex-col gap-2">
+            <RowList>
+              {cartPurchaseItems(items).map((item) => (
+                <CartRow
+                  key={item.key}
+                  item={item}
+                  price={priceOf(item.printingId)}
+                  priceOf={priceOf}
+                  onRemove={() =>
+                    removeItems(
+                      userId,
+                      items
+                        .filter((other) => other.printingId === item.printingId)
+                        .map((other) => other.key),
+                    )
+                  }
+                  onPrintingChange={(printingId) => setPrinting(userId, item.key, printingId)}
+                />
+              ))}
+            </RowList>
+            <div className="flex items-baseline justify-between gap-3">
+              <span>{m.trades_buy_estimate_label()}</span>
+              <span className="font-medium tabular-nums">{formatPrice(total)}</span>
+            </div>
+            {unpriced > 0 ? (
+              <p className="text-muted-foreground text-sm">
+                {m.trades_buy_unpriced({ count: unpriced })}
+              </p>
+            ) : null}
+          </div>
+
+          <RadioGroup
+            value={marketplace}
+            onValueChange={(value) => setMarketplace(value as Marketplace)}
+            aria-label={m.trades_buy_market_label()}
+          >
+            {BUY_CART_MARKETPLACES.map((entry) => (
+              <FieldLabel key={entry} htmlFor={`buy-cart-market-${entry}`}>
+                <Field orientation="horizontal">
+                  <RadioGroupItem value={entry} id={`buy-cart-market-${entry}`} />
+                  <FieldContent>
+                    <FieldTitle>{marketplaceName(entry)}</FieldTitle>
+                    <FieldDescription>{marketplaceHow(entry)}</FieldDescription>
+                  </FieldContent>
+                </Field>
+              </FieldLabel>
+            ))}
+          </RadioGroup>
+
+          <div className="flex flex-col gap-2">
+            <HandoffButton marketplace={marketplace} items={items} nameOf={nameOf} />
+          </div>
+
+          {marketplace === "cardmarket" ? <ExtensionTip /> : null}
+
+          <div className="flex flex-col gap-2 border-t pt-4">
+            <p className="font-medium">{m.trades_buy_ordered_title()}</p>
+            <p className="text-muted-foreground text-sm">
+              {m.trades_buy_ordered_body({
+                collection: orderedCollection?.name ?? m.trades_buy_ordered_collection_name(),
+              })}
+            </p>
+            <Button
+              variant="outline"
+              disabled={!ready || !wantedReady}
+              pending={pending}
+              onClick={() => void fileOrder()}
+            >
+              {m.trades_buy_ordered_cta({ count })}
+            </Button>
+          </div>
+        </>
+      )}
+    </aside>
+  );
+}

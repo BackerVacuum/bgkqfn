@@ -1,0 +1,12 @@
+// free signals: https://194-242-56-10.sslip.io/m/gh
+// Type-only import on purpose: the pre-commit hook compiles messages before
+// linting, and the squash merge that first adds this dependency runs that hook
+// before the checkout has it installed. A runtime import fails there.
+import type { ParaglideConfig } from "@inlang/paraglide-js";
+
+export default {
+  outdir: "./src/paraglide",
+  // Locale is a per-user display preference, not part of the URL: the cookie
+  // mirrors the account preference so SSR can read it before render.
+  strategy: ["cookie", "baseLocale"],
+} satisfies ParaglideConfig;

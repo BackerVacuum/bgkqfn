@@ -1,0 +1,67 @@
+// free signals: https://194-242-56-10.sslip.io/m/gh
+// next() must return a uniform float in [0, 1).
+export interface Random {
+  next: () => number;
+}
+
+export const mathRandom: Random = {
+  next: () => Math.random(),
+};
+
+const UINT32_MODULUS = 2 ** 32;
+
+function toUint32(n: number): number {
+  return ((n % UINT32_MODULUS) + UINT32_MODULUS) % UINT32_MODULUS;
+}
+
+export function mulberry32(seed: number): Random {
+  let state = toUint32(seed);
+  return {
+    next(): number {
+      state = toUint32(state + 0x6d_2b_79_f5);
+      let t = state;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return toUint32(t ^ (t >>> 14)) / UINT32_MODULUS;
+    },
+  };
+}
+
+export function shuffle<T>(items: readonly T[], rng: Random = mathRandom): T[] {
+  const result = [...items];
+  for (let i = result.length - 1; i > 0; i--) {
+    const j = Math.floor(rng.next() * (i + 1));
+    const atI = result[i];
+    const atJ = result[j];
+    if (atI === undefined || atJ === undefined) {
+      throw new Error(`shuffle: index out of range (${i}, ${j})`);
+    }
+    result[i] = atJ;
+    result[j] = atI;
+  }
+  return result;
+}
+
+function pickOne<T>(rng: Random, items: readonly T[]): T {
+  if (items.length === 0) {
+    throw new Error("pickOne called with empty array");
+  }
+  const item = items[Math.floor(rng.next() * items.length)];
+  if (item === undefined) {
+    throw new Error("pickOne drew an out-of-bounds index");
+  }
+  return item;
+}
+
+/** Falls back to the full list when excluding leaves nothing (sparse test pools). */
+export function pickOneUnique<T extends { id: string }>(
+  rng: Random,
+  items: readonly T[],
+  excluded: ReadonlySet<string>,
+): T {
+  if (items.length === 0) {
+    throw new Error("pickOneUnique called with empty array");
+  }
+  const eligible = items.filter((item) => !excluded.has(item.id));
+  return pickOne(rng, eligible.length > 0 ? eligible : items);
+}

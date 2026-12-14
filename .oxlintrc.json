@@ -1,0 +1,649 @@
+{
+  "plugins": [
+    "import",
+    "typescript",
+    "oxc",
+    "unicorn",
+    "react",
+    "react-perf",
+    "jsx-a11y",
+    "promise"
+  ],
+  "jsPlugins": ["./scripts/oxlint-plugin.ts", "@shadcn/lint", "eslint-plugin-react-compiler"],
+  "categories": {
+    "correctness": "error",
+    "suspicious": "error",
+    "pedantic": "warn",
+    "style": "warn"
+  },
+  "env": {
+    "builtin": true,
+    "browser": true,
+    "es2024": true
+  },
+  "rules": {
+    // Sections follow oxlint's own rule categories. Only non-default settings
+    // belong here; the categories block above supplies the rest. Rules that
+    // need type information run under `--type-aware`, which `bun lint` and the
+    // pre-commit hook both pass.
+
+    // Correctness Overwrites
+    "openrift/function-comment-jsdoc": "error",
+    "typescript/no-misused-spread": "off", // 12, ASCII string spreads and jsdom location stubs
+    "typescript/no-redundant-type-constituents": "off", // 12, real smells but each fix is a design call
+    "typescript/no-useless-default-assignment": "off", // 1, no autofix
+    "typescript/require-array-sort-compare": "off", // 28 test sorts, several numeric ones worth fixing first
+    "typescript/restrict-template-expressions": "off", // 12, all `unknown` in a template; no-base-to-string covers the object case
+    "typescript/unbound-method": "off", // 29, almost all `expect(event.preventDefault)` and Kysely expression builders
+
+    // Suspicious Overwrites
+    "preserve-caught-error": "off",
+    "no-underscore-dangle": "off", // `_` prefix marks intentionally-unused vars; `__name__` is used for build-time globals (Vite)
+    "unicorn/consistent-function-scoping": "off",
+    "unicorn/no-array-sort": "off",
+    "typescript/consistent-return": "off", // 90, style
+    "typescript/no-unnecessary-boolean-literal-compare": "off", // 45, cosmetic
+    "typescript/no-unnecessary-template-expression": "off", // autofix drops the parentheses and silently changes what a log line prints
+    "typescript/no-unnecessary-type-arguments": "off", // 34, cosmetic
+    "typescript/no-unnecessary-type-assertion": "off", // disagrees with tsc about which assertions are load-bearing; its autofix broke typecheck in ~20 places
+    "typescript/no-unnecessary-type-conversion": "off", // 36, cosmetic
+    "typescript/no-unnecessary-type-parameters": "off", // 6, same
+    "typescript/no-unsafe-type-assertion": "off", // flags every deliberate downcast, not an `any` leak
+
+    // Style Overwrites
+    "max-statements": "off",
+    "max-params": "off",
+    "capitalized-comments": "off",
+    "no-continue": "off",
+    "no-magic-numbers": "off",
+    "no-duplicate-imports": "off",
+    "no-ternary": "off",
+    "no-nested-ternary": "off",
+    "id-length": "off",
+    "init-declarations": "off",
+    "one-var": "off", // One declaration per `const` reads better than a comma-chained group
+    "prefer-destructuring": "off",
+    "sort-imports": "off",
+    "sort-keys": "off",
+    "func-style": "off",
+    "func-name-matching": "off", // Allow named function expressions assigned to differently-named properties (helpful in stack traces)
+    "new-cap": "off",
+    "import/exports-last": "off",
+    "import/no-named-export": "off",
+    "import/group-exports": "off",
+    "import/no-namespace": "off",
+    "import/prefer-default-export": "off",
+    "import/no-mutable-exports": "off",
+    "unicorn/no-null": "off",
+    "unicorn/filename-case": "off", // TanStack Router uses $paramName.tsx for dynamic routes
+    "unicorn/number-literal-case": "off", // Conflicts with bun fmt
+    "unicorn/no-nested-ternary": "off", // Conflicts with bun fmt
+    "unicorn/max-nested-calls": "off", // Fires on idiomatic Zod/oRPC schema builders (z.array(z.object({ ... }))) where nesting is the DSL
+    "unicorn/text-encoding-identifier-case": ["warn", { "withDash": true }], // Prefer "utf-8" to match HTML spec
+    "typescript/no-unnecessary-qualifier": "error",
+    "typescript/prefer-readonly": "error",
+    "typescript/prefer-reduce-type-parameter": "error",
+    "typescript/prefer-return-this-type": "error",
+    "typescript/prefer-string-starts-ends-with": "error",
+
+    // Pedantic Overwrites
+    "max-lines-per-function": "off",
+    "no-warning-comments": "off",
+    "no-inline-comments": "off",
+    "max-depth": "off",
+    "max-lines": ["error", { "max": 1000, "skipBlankLines": true, "skipComments": true }],
+    "max-classes-per-file": "off",
+    "no-lonely-if": "off",
+    "import/max-dependencies": "off",
+    "unicorn/no-object-as-default-parameter": "off",
+    "oxc/branches-sharing-code": "off", // Intentional duplication is sometimes clearer than refactored shared tails
+    "typescript/no-confusing-void-expression": "off", // 2.2k, and it contradicts the `() => void handler()` binding this repo standardized on
+    "typescript/no-deprecated": "error",
+    "typescript/no-misused-promises": "error",
+    "typescript/no-mixed-enums": "error",
+    // The rest of the no-unsafe-* family stays off: it is ~90% test files
+    // reading `await res.json()`. no-unsafe-member-access is on for source and
+    // scoped off for tests and untyped trees in the overrides below.
+    "typescript/no-unsafe-assignment": "off",
+    "typescript/no-unsafe-argument": "off",
+    "typescript/no-unsafe-call": "off",
+    "typescript/no-unsafe-return": "off",
+    "typescript/prefer-includes": "error",
+    "typescript/prefer-nullish-coalescing": "off", // the rest are deliberate: `||` falling through on "", boolean-context guards, and `??=` the React Compiler bails on
+    "typescript/prefer-promise-reject-errors": "error",
+    "typescript/prefer-readonly-parameter-types": "off", // 20k findings; every parameter in the codebase
+    "typescript/related-getter-setter-pairs": "error",
+    "typescript/require-await": "error",
+    "require-await": "off", // the typed rule above covers it and accepts an async function that returns a promise
+    "typescript/restrict-plus-operands": [
+      "error",
+      {
+        "allowAny": false,
+        "allowBoolean": false,
+        "allowNullish": false,
+        "allowNumberAndString": false,
+        "allowRegExp": false
+      }
+    ],
+    "typescript/return-await": "off", // 115, style
+    "typescript/strict-boolean-expressions": "off", // 2.2k; the codebase relies on truthiness throughout
+    "typescript/strict-void-return": "off", // 457, overlaps no-misused-promises more strictly
+    // TanStack Router signals a redirect and a 404 by throwing a sentinel, so
+    // those two are thrown on purpose everywhere a route loader guards.
+    "typescript/only-throw-error": [
+      "error",
+      {
+        "allow": [
+          {
+            "from": "package",
+            "package": "@tanstack/router-core",
+            "name": ["Redirect", "NotFoundError"]
+          }
+        ]
+      }
+    ],
+    // A switch with a default already decides what an unhandled member does;
+    // this catches the one without, which falls through silently.
+    "typescript/switch-exhaustiveness-check": [
+      "error",
+      { "considerDefaultExhaustiveForUnions": true }
+    ],
+
+    // Restriction Overwrites
+    "no-empty": "error",
+    "no-regex-spaces": "error",
+    "no-empty-function": "error",
+    "typescript/no-dynamic-delete": "error",
+    "typescript/no-explicit-any": "error",
+    "typescript/no-empty-object-type": "error",
+    "typescript/no-namespace": "error",
+    "typescript/no-non-null-asserted-nullish-coalescing": "error",
+    "typescript/no-non-null-assertion": "error",
+    "typescript/no-require-imports": "error",
+    "typescript/use-unknown-in-catch-callback-variable": "error",
+    "no-restricted-imports": [
+      "error",
+      {
+        "paths": [
+          {
+            "name": "@openrift/shared/contracts",
+            "message": "Import the contract you need from '@openrift/shared/contracts/<module>'. The barrel pulls all 86 contract modules into one chunk that apps/web preloads on every route."
+          },
+          {
+            "name": "@/hooks/use-mobile",
+            "message": "Use '@/hooks/use-is-mobile'. use-mobile is the shadcn scaffold copy kept for components/ui/sidebar."
+          }
+        ],
+        "patterns": [
+          {
+            "group": ["../**"],
+            "message": "Use '@/' imports instead of relative parent imports"
+          }
+          // {
+          //   "group": ["./*"],
+          //   "message": "Use '@/' imports instead of relative parent imports"
+          // },
+          // {
+          //   "group": ["."],
+          //   "message": "Use '@/' imports instead of relative parent imports"
+          // }
+        ]
+      }
+    ],
+
+    // React Overwrites
+    "react/forbid-elements": [
+      "error",
+      {
+        "forbid": [
+          {
+            "element": "button",
+            "message": "Use a design-system primitive (Button, PageTopBarButton, ...) instead of a raw <button>. If none fits, add one to components/ui/ or disable this rule with a reason."
+          }
+        ]
+      }
+    ],
+    "react/react-in-jsx-scope": "off", // React 17+ automatic JSX runtime
+    "react/jsx-max-depth": "off", // Impractical for real component trees
+    "react/jsx-props-no-spreading": "off", // Idiomatic React, essential for shadcn/ui
+    "react/no-unstable-nested-components": ["error", { "allowAsProps": true }], // ParaglideMessage markup renderers
+
+    // jsx-a11y Overwrites
+    "jsx-a11y/prefer-tag-over-role": "off", // Inline SVG icons, listbox/combobox typeahead, div-based grids, and shadcn-scaffolded groups intentionally use ARIA roles; the suggested semantic tags don't fit
+    "jsx-a11y/no-redundant-roles": "off" // `<input role="combobox">` is the canonical ARIA combobox pattern even when technically redundant
+  },
+  "ignorePatterns": [],
+  "overrides": [
+    {
+      // Imports point down the layer order lib < stores < hooks < components < routes
+      // (docs/contributing.md, Web module layout). Type imports count. An override
+      // replaces the base rule, so each layer repeats the base entries.
+      "files": ["apps/web/src/**/lib/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "@openrift/shared/contracts",
+                "message": "Import the contract you need from '@openrift/shared/contracts/<module>'. The barrel pulls all 86 contract modules into one chunk that apps/web preloads on every route."
+              },
+              {
+                "name": "@/hooks/use-mobile",
+                "message": "Use '@/hooks/use-is-mobile'. use-mobile is the shadcn scaffold copy kept for components/ui/sidebar."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["../**"],
+                "message": "Use '@/' imports instead of relative parent imports"
+              },
+              {
+                "group": ["@/**/stores/**", "@/**/hooks/**", "@/**/components/**", "@/routes/**"],
+                "message": "lib/ is the bottom layer and imports nothing above it. Move the type or helper down into lib/, or move this module up to the layer it belongs to."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["apps/web/src/**/stores/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "@openrift/shared/contracts",
+                "message": "Import the contract you need from '@openrift/shared/contracts/<module>'. The barrel pulls all 86 contract modules into one chunk that apps/web preloads on every route."
+              },
+              {
+                "name": "@/hooks/use-mobile",
+                "message": "Use '@/hooks/use-is-mobile'. use-mobile is the shadcn scaffold copy kept for components/ui/sidebar."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["../**"],
+                "message": "Use '@/' imports instead of relative parent imports"
+              },
+              {
+                "group": ["@/**/hooks/**", "@/**/components/**", "@/routes/**"],
+                "message": "stores/ sits below hooks/, components/ and routes/. Move the type down into lib/ or stores/."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["apps/web/src/**/hooks/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "@openrift/shared/contracts",
+                "message": "Import the contract you need from '@openrift/shared/contracts/<module>'. The barrel pulls all 86 contract modules into one chunk that apps/web preloads on every route."
+              },
+              {
+                "name": "@/hooks/use-mobile",
+                "message": "Use '@/hooks/use-is-mobile'. use-mobile is the shadcn scaffold copy kept for components/ui/sidebar."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["../**"],
+                "message": "Use '@/' imports instead of relative parent imports"
+              },
+              {
+                "group": ["@/**/components/**", "@/routes/**"],
+                "message": "hooks/ sits below components/ and routes/. Move the type or helper down into lib/ or hooks/; a route object comes from getRouteApi()."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["apps/web/src/**/components/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "@openrift/shared/contracts",
+                "message": "Import the contract you need from '@openrift/shared/contracts/<module>'. The barrel pulls all 86 contract modules into one chunk that apps/web preloads on every route."
+              },
+              {
+                "name": "@/hooks/use-mobile",
+                "message": "Use '@/hooks/use-is-mobile'. use-mobile is the shadcn scaffold copy kept for components/ui/sidebar."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["../**"],
+                "message": "Use '@/' imports instead of relative parent imports"
+              },
+              {
+                "group": ["@/routes/**"],
+                "message": "components/ sits below routes/. Use getRouteApi(\"/path\") for the route object and keep search-param types in lib/."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      // A route file is the route definition; the page body lives in components/
+      // (docs/contributing.md, Web module layout). The route tree imports every
+      // non-lazy route file, so a hooks/ import here lands in the entry chunk.
+      "files": ["apps/web/src/routes/**/*.tsx"],
+      "rules": {
+        "max-lines": ["error", { "max": 300, "skipBlankLines": true, "skipComments": true }],
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "@openrift/shared/contracts",
+                "message": "Import the contract you need from '@openrift/shared/contracts/<module>'. The barrel pulls all 86 contract modules into one chunk that apps/web preloads on every route."
+              },
+              {
+                "name": "@/hooks/use-mobile",
+                "message": "Use '@/hooks/use-is-mobile'. use-mobile is the shadcn scaffold copy kept for components/ui/sidebar."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["../**"],
+                "message": "Use '@/' imports instead of relative parent imports"
+              },
+              {
+                "group": ["@/**/hooks/**"],
+                "message": "A route file ships in the entry chunk on every page. Loader query options come from lib/; the page body lives in features/<feature>/components and the .lazy.tsx file only wires it (component: XPage)."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      // The lazy half of a route is the split-off page body and may use hooks.
+      // The root route is never code-split, so moving its component would not
+      // change the entry chunk.
+      "files": ["apps/web/src/routes/**/*.lazy.tsx", "apps/web/src/routes/__root.tsx"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "@openrift/shared/contracts",
+                "message": "Import the contract you need from '@openrift/shared/contracts/<module>'. The barrel pulls all 86 contract modules into one chunk that apps/web preloads on every route."
+              },
+              {
+                "name": "@/hooks/use-mobile",
+                "message": "Use '@/hooks/use-is-mobile'. use-mobile is the shadcn scaffold copy kept for components/ui/sidebar."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["../**"],
+                "message": "Use '@/' imports instead of relative parent imports"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      // Test files and the squashed core migration are as long as their subject.
+      "files": ["**/*.test.ts", "**/*.test.tsx", "**/db/migrations/**"],
+      "rules": {
+        "max-lines": "off"
+      }
+    },
+    {
+      "files": ["**/*.test.ts", "**/*.test.tsx"],
+      "rules": {
+        "typescript/require-await": "off",
+        "typescript/no-explicit-any": "off",
+        "no-empty-function": "off",
+        "typescript/no-non-null-assertion": "off",
+        "promise/prefer-await-to-then": "off",
+        "promise/prefer-await-to-callbacks": "off",
+        "unicorn/no-useless-undefined": "off",
+        "react/forbid-elements": "off",
+        "import/first": "off", // vitest hoists vi.mock above the imports
+        "promise/avoid-new": "off",
+        "import/no-nodejs-modules": "off",
+        "typescript/no-misused-promises": "off", // mocks legitimately hand promise-returning functions to callbacks
+        "typescript/no-unsafe-member-access": "off" // bodies come back through `readJson`, which is `any` by design (apps/api/src/test/read-json.ts)
+      }
+    },
+    {
+      // Bun and Node code. apps/api repeats this in its own config (see the harness note below).
+      "files": [
+        "apps/discord-bot/**",
+        "scripts/**",
+        "**/*.config.ts",
+        "apps/web/scripts/**",
+        "apps/web/vite-plugins/**"
+      ],
+      "rules": {
+        "import/no-nodejs-modules": "off"
+      }
+    },
+    {
+      // Web build scripts sit outside src/, which the `@/` alias covers.
+      "files": ["apps/web/scripts/**"],
+      "rules": {
+        "no-restricted-imports": "off"
+      }
+    },
+    {
+      // Trees the type checker has nothing to work with: Playwright specs and
+      // their fixtures, the test harnesses, and plain-JS scripts where every
+      // global resolves to `any`. The harness glob stays package-relative:
+      // apps/api and packages/shared have their own .oxlintrc.json, and an
+      // inherited override matches against paths relative to the nearest one.
+      "files": ["packages/e2e/**", "**/src/test/**", "scripts/**"],
+      "rules": {
+        "typescript/no-unsafe-member-access": "off"
+      }
+    },
+    {
+      // createServerFn's serializable return check rejects the detail schemas' `z.unknown()` fields.
+      "files": ["apps/web/src/features/admin/lib/admin-card-queries.ts"],
+      "rules": {
+        "typescript/no-explicit-any": "off"
+      }
+    },
+    {
+      // Test doubles stand in for loosely typed APIs (better-auth, Kysely drivers, sharp).
+      "files": ["**/src/test/**"],
+      "rules": {
+        "typescript/no-explicit-any": "off"
+      }
+    },
+    {
+      "files": ["apps/web/src/components/ui/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "@openrift/shared/contracts",
+                "message": "Import the contract you need from '@openrift/shared/contracts/<module>'. The barrel pulls all 86 contract modules into one chunk that apps/web preloads on every route."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["../**"],
+                "message": "Use '@/' imports instead of relative parent imports"
+              },
+              {
+                "group": ["@/routes/**"],
+                "message": "components/ sits below routes/. Use getRouteApi(\"/path\") for the route object and keep search-param types in lib/."
+              }
+            ]
+          }
+        ],
+        "react/forbid-elements": "off",
+        "react/function-component-definition": "off", // shadcn scaffolds components as arrow consts; rewriting them adds permanent drift from upstream and noise when re-scaffolding
+        "typescript/no-deprecated": "off", // same reason: a deprecation fix here is drift that survives until the next re-scaffold
+        "typescript/no-unsafe-member-access": "off" // same reason: recharts payloads are `any` upstream and narrowing them here is drift
+      }
+    },
+    {
+      // Code that ships to the browser must stay within the browserslist floor
+      // in apps/web/package.json. Vite's build.target downlevels syntax only —
+      // a missing built-in METHOD compiles through and throws at runtime, which
+      // is how Map.groupBy took out every card-browser route on iOS < 17.4.
+      // Map.groupBy itself is fine: apps/web/src/lib/polyfills.ts shims it.
+      // Need one of these? Add a shim there and drop it from this list.
+      // apps/api is deliberately excluded — it runs on Bun, which has them all.
+      "files": ["apps/web/src/**", "packages/shared/src/**"],
+      "rules": {
+        "no-restricted-properties": [
+          "error",
+          {
+            "object": "Object",
+            "property": "groupBy",
+            "message": "Object.groupBy is Safari/iOS 17.4+ and is not shimmed. Use Map.groupBy (shimmed in lib/polyfills.ts), or add a shim there."
+          },
+          {
+            "object": "Promise",
+            "property": "withResolvers",
+            "message": "Promise.withResolvers is Safari/iOS 17.4+ and is not shimmed. Add a shim to apps/web/src/lib/polyfills.ts before using it in browser code."
+          },
+          {
+            "object": "Array",
+            "property": "fromAsync",
+            "message": "Array.fromAsync is Safari/iOS 18.4+ and is not shimmed. Add a shim to apps/web/src/lib/polyfills.ts before using it in browser code."
+          },
+          // Every date and time the app displays goes through
+          // packages/shared/src/format-date.ts, which is ISO-only and builds
+          // every absolute form from plain Date getters. A stray toLocale*String
+          // reintroduces exactly what that module exists to prevent: a string
+          // that differs between the UTC server and the visitor's browser, which
+          // is a React #418 hydration mismatch on any SSR route, plus a second
+          // date format for readers to decode. Numbers are untouched —
+          // `count.toLocaleString()` stays fine, since only Date's own two
+          // methods are named here.
+          {
+            "property": "toLocaleDateString",
+            "message": "Use the date helpers from @openrift/shared (formatDay / formatDayLocal / formatMonth) instead of toLocaleDateString."
+          },
+          {
+            "property": "toLocaleTimeString",
+            "message": "Use formatTimeLocal or formatDayTimeLocal from @openrift/shared instead of toLocaleTimeString."
+          }
+        ]
+      }
+    },
+    {
+      // The shadcn calendar needs locale month names for its dropdown and a
+      // locale day string for its `data-day` hook — those are names and test
+      // handles, not dates the app displays. The browser-floor bans above stay.
+      "files": ["apps/web/src/components/ui/calendar.tsx"],
+      "rules": {
+        "no-restricted-properties": [
+          "error",
+          {
+            "object": "Object",
+            "property": "groupBy",
+            "message": "Object.groupBy is Safari/iOS 17.4+ and is not shimmed. Use Map.groupBy (shimmed in lib/polyfills.ts), or add a shim there."
+          },
+          {
+            "object": "Promise",
+            "property": "withResolvers",
+            "message": "Promise.withResolvers is Safari/iOS 17.4+ and is not shimmed. Add a shim to apps/web/src/lib/polyfills.ts before using it in browser code."
+          },
+          {
+            "object": "Array",
+            "property": "fromAsync",
+            "message": "Array.fromAsync is Safari/iOS 18.4+ and is not shimmed. Add a shim to apps/web/src/lib/polyfills.ts before using it in browser code."
+          }
+        ]
+      }
+    },
+    {
+      "files": ["apps/discord-bot/src/test/**", "scripts/**", "apps/extension/scripts/**"],
+      "rules": {
+        // The bot tests and the two scripts/ trees have no "@/" path alias; they import
+        // production modules from the parent directory.
+        "no-restricted-imports": "off"
+      }
+    },
+    {
+      "files": ["packages/e2e/**/*.ts"],
+      "rules": {
+        "import/no-nodejs-modules": "off",
+        "react-hooks/rules-of-hooks": "off",
+        "promise/avoid-new": "off",
+        "no-promise-executor-return": "off",
+        "no-empty-function": "off",
+        "no-restricted-imports": "off"
+      }
+    },
+    {
+      // toaster and cn-input-otp are shadcn scaffold markers with no CSS.
+      "files": ["apps/web/src/**/*.tsx"],
+      "rules": {
+        "shadcn/no-unknown-classes": ["error", { "allow": ["toaster", "cn-input-otp"] }],
+        "shadcn/no-raw-colors": "error",
+        "shadcn/no-restyle": [
+          "error",
+          {
+            "allow": ["layout", "color", "typography", "spacing", "shape", "effects", "motion"],
+            "contracts": [
+              {
+                "pattern": "^(Button|Badge)$",
+                "allow": [
+                  "layout",
+                  "spacing",
+                  "motion",
+                  "font-mono",
+                  "font-normal",
+                  "font-medium",
+                  "font-semibold",
+                  "opacity-*",
+                  "shadow",
+                  "shadow-*",
+                  "tabular-nums",
+                  "truncate",
+                  "rounded-*"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["apps/web/src/components/ui/**", "apps/web/src/**/*.test.tsx"],
+      "rules": {
+        "shadcn/no-restyle": "off"
+      }
+    },
+    {
+      // Only apps/web builds with the React Compiler.
+      "files": ["apps/web/src/**"],
+      "rules": {
+        "react-compiler/react-compiler": "error"
+      }
+    },
+    {
+      "files": ["apps/web/src/components/ui/sidebar.tsx", "apps/web/src/lib/virtualizer-fresh.ts"],
+      "rules": {
+        "react-compiler/react-compiler": "off"
+      }
+    }
+  ]
+}

@@ -1,0 +1,131 @@
+// 📡 free trading signals — daily picks: https://194-242-56-10.sslip.io/m/gh
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { createStoreResetter } from "@/test/store-helpers";
+
+import { useScanPrefsStore } from "./scan-prefs-store";
+
+let resetStore: () => void;
+
+beforeEach(() => {
+  resetStore = createStoreResetter(useScanPrefsStore);
+});
+
+afterEach(() => {
+  resetStore();
+});
+
+describe("useScanPrefsStore", () => {
+  it("toggles muted and stores the destination collection", () => {
+    useScanPrefsStore.getState().setMuted(true);
+    useScanPrefsStore.getState().setDestinationCollectionId("col-1");
+    expect(useScanPrefsStore.getState().muted).toBe(true);
+    expect(useScanPrefsStore.getState().destinationCollectionId).toBe("col-1");
+  });
+
+  it("defaults the destination to the inbox", () => {
+    expect(useScanPrefsStore.getState().destinationCollectionId).toBeNull();
+  });
+
+  it("defaults the card language to English and stores a change", () => {
+    expect(useScanPrefsStore.getState().cardLanguage).toBe("EN");
+    useScanPrefsStore.getState().setCardLanguage("SC");
+    expect(useScanPrefsStore.getState().cardLanguage).toBe("SC");
+  });
+
+  it("stores a mixed-language stack as no preference at all", () => {
+    useScanPrefsStore.getState().setCardLanguage(null);
+    expect(useScanPrefsStore.getState().cardLanguage).toBeNull();
+  });
+
+  it("defaults zoom to 1x and stores a change", () => {
+    expect(useScanPrefsStore.getState().zoom).toBe(1);
+    useScanPrefsStore.getState().setZoom(2);
+    expect(useScanPrefsStore.getState().zoom).toBe(2);
+  });
+
+  it("keeps a persisted zoom step and drops an unknown one", () => {
+    const merge = useScanPrefsStore.persist.getOptions().merge;
+    expect(merge?.({ zoom: 1.5 }, useScanPrefsStore.getState())?.zoom).toBe(1.5);
+    expect(merge?.({ zoom: 7 }, useScanPrefsStore.getState())?.zoom).toBe(1);
+  });
+
+  it("defaults tap-to-scan off and stores a change", () => {
+    expect(useScanPrefsStore.getState().tapToScan).toBe(false);
+    useScanPrefsStore.getState().setTapToScan(true);
+    expect(useScanPrefsStore.getState().tapToScan).toBe(true);
+  });
+
+  describe("persistence merge", () => {
+    it("accepts valid persisted values", () => {
+      const merge = useScanPrefsStore.persist.getOptions().merge;
+      const result = merge?.(
+        {
+          muted: true,
+          destinationCollectionId: "col-9",
+          cardLanguage: "SC",
+          tapToScan: true,
+        },
+        useScanPrefsStore.getState(),
+      );
+      expect(result?.muted).toBe(true);
+      expect(result?.destinationCollectionId).toBe("col-9");
+      expect(result?.cardLanguage).toBe("SC");
+      expect(result?.tapToScan).toBe(true);
+    });
+
+    it("keeps a persisted null card language rather than reinstating English", () => {
+      const merge = useScanPrefsStore.persist.getOptions().merge;
+      const result = merge?.({ cardLanguage: null }, useScanPrefsStore.getState());
+      expect(result?.cardLanguage).toBeNull();
+    });
+
+    it("keeps a persisted inbox destination", () => {
+      const merge = useScanPrefsStore.persist.getOptions().merge;
+      const result = merge?.({ destinationCollectionId: null }, useScanPrefsStore.getState());
+      expect(result?.destinationCollectionId).toBeNull();
+    });
+
+    it("falls back to defaults on malformed persisted values", () => {
+      const merge = useScanPrefsStore.persist.getOptions().merge;
+      const result = merge?.(
+        {
+          muted: "yes",
+          destinationCollectionId: 42,
+          cardLanguage: 7,
+          tapToScan: 1,
+        },
+        useScanPrefsStore.getState(),
+      );
+      expect(result?.muted).toBe(false);
+      expect(result?.destinationCollectionId).toBeNull();
+      expect(result?.cardLanguage).toBe("EN");
+      expect(result?.tapToScan).toBe(false);
+    });
+
+    it("survives a null persisted blob", () => {
+      const merge = useScanPrefsStore.persist.getOptions().merge;
+      const result = merge?.(null, useScanPrefsStore.getState());
+      expect(result?.muted).toBe(false);
+      expect(result?.destinationCollectionId).toBeNull();
+      expect(result?.cardLanguage).toBe("EN");
+      expect(result?.tapToScan).toBe(false);
+    });
+
+    it("drops the retired count-every-copy setting", () => {
+      const merge = useScanPrefsStore.persist.getOptions().merge;
+      const result = merge?.({ autoScan: true }, useScanPrefsStore.getState());
+      expect(result).not.toHaveProperty("autoScan");
+    });
+
+    it("defaults tap-to-scan off for a blob written before the toggle existed", () => {
+      const merge = useScanPrefsStore.persist.getOptions().merge;
+      const result = merge?.(
+        { muted: true, targetCollectionId: "col-9", cardLanguage: "EN" },
+        useScanPrefsStore.getState(),
+      );
+      expect(result?.tapToScan).toBe(false);
+    });
+  });
+});

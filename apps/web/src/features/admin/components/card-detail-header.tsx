@@ -1,0 +1,152 @@
+import type { AdminCardResponse } from "@openrift/shared/types/api/admin";
+import { Link } from "@tanstack/react-router";
+import { CheckCheckIcon, ChevronLeftIcon, ChevronRightIcon, EyeIcon } from "lucide-react";
+
+import {
+  PageTopBarBack,
+  PageTopBarButton,
+  PageTopBarIconButton,
+  PageTopBarPrimaryButton,
+} from "@/components/layout/page-top-bar";
+import { Badge } from "@/components/ui/badge";
+import { buttonVariants } from "@/components/ui/button";
+import { Kbd } from "@/components/ui/kbd";
+import { AdminPageTopBar } from "@/features/admin/components/admin-page-top-bar";
+import { cardListSearch } from "@/features/admin/hooks/use-card-review-navigation";
+import type { CardReviewNavSearch } from "@/features/admin/hooks/use-card-review-navigation";
+import type { PrevNextSlugs } from "@/features/admin/lib/admin-card-nav";
+import { runWriteDirectly } from "@/features/admin/lib/run-write";
+import { CardMenu } from "@/features/catalog-workspace/components/pass/card-menu";
+
+interface CardDetailHeaderProps {
+  card: AdminCardResponse;
+  cardSlug: string;
+  expectedCardSlug: string;
+  hasUnchecked: boolean;
+  prevNextCards: PrevNextSlugs;
+  listSearch: CardReviewNavSearch;
+  isCheckingAll: boolean;
+  onCheckAllAndNext: () => void;
+  goToCard: (cardSlug: string) => Promise<void>;
+  goToList: () => Promise<void>;
+  isAdmin: boolean;
+}
+
+export function CardDetailHeader({
+  card,
+  cardSlug,
+  expectedCardSlug,
+  hasUnchecked,
+  prevNextCards,
+  listSearch,
+  isCheckingAll,
+  onCheckAllAndNext,
+  goToCard,
+  goToList,
+  isAdmin,
+}: CardDetailHeaderProps) {
+  const canonicalName = card.name;
+  const isCardSlugStale = cardSlug !== expectedCardSlug;
+
+  const checkAllLabel = (
+    <>
+      <CheckCheckIcon />
+      <span className="hidden sm:inline">Check all & next</span>
+      <Kbd variant="inherit" className="ml-1 max-sm:hidden">
+        Ctrl ⇧ ↵
+      </Kbd>
+    </>
+  );
+
+  return (
+    <AdminPageTopBar
+      title={canonicalName}
+      back={
+        listSearch.status === "review" ? (
+          <PageTopBarBack to="/admin/review" aria-label="Back to review" />
+        ) : (
+          <PageTopBarBack
+            to="/admin/cards"
+            search={cardListSearch(listSearch)}
+            aria-label="Back to cards"
+          />
+        )
+      }
+      actions={
+        <>
+          {isCardSlugStale && (
+            <Badge
+              variant="warning"
+              title={`ID → ${expectedCardSlug}`}
+              className="max-w-20 shrink sm:max-w-48"
+            >
+              <span className="truncate">ID &rarr; {expectedCardSlug}</span>
+            </Badge>
+          )}
+          <PageTopBarIconButton
+            aria-label="Previous card"
+            disabled={!prevNextCards.prev}
+            onClick={() => {
+              if (prevNextCards.prev) {
+                void goToCard(prevNextCards.prev);
+              }
+            }}
+          >
+            <ChevronLeftIcon />
+          </PageTopBarIconButton>
+          <PageTopBarIconButton
+            aria-label="Next card"
+            disabled={!prevNextCards.next}
+            onClick={() => {
+              if (prevNextCards.next) {
+                void goToCard(prevNextCards.next);
+              }
+            }}
+          >
+            <ChevronRightIcon />
+          </PageTopBarIconButton>
+          <Link
+            to="/cards/$cardSlug/{-$printingSlug}"
+            params={{ cardSlug }}
+            aria-label="View public page"
+            className={buttonVariants({ variant: "ghost" })}
+          >
+            <EyeIcon />
+            <span className="hidden sm:inline">View public page</span>
+          </Link>
+          {isAdmin &&
+            (hasUnchecked ? (
+              <PageTopBarPrimaryButton
+                className="gap-1.5"
+                aria-label="Check all & next"
+                pending={isCheckingAll}
+                onClick={onCheckAllAndNext}
+              >
+                {checkAllLabel}
+              </PageTopBarPrimaryButton>
+            ) : (
+              <PageTopBarButton
+                className="gap-1.5"
+                aria-label="Check all & next"
+                pending={isCheckingAll}
+                onClick={onCheckAllAndNext}
+              >
+                {checkAllLabel}
+              </PageTopBarButton>
+            ))}
+          {isAdmin && (
+            <CardMenu
+              card={card}
+              cardSlug={cardSlug}
+              expectedCardId={expectedCardSlug}
+              runWrite={runWriteDirectly}
+              trigger={<PageTopBarIconButton aria-label="Card actions" />}
+              onRenamed={(nextSlug) => goToCard(nextSlug)}
+              onDeleted={() => goToList()}
+            />
+          )}
+        </>
+      }
+    />
+  );
+}

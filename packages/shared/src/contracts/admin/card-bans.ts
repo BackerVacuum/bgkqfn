@@ -1,0 +1,71 @@
+import { idParamSchema, isoDate, isoDateTime, withParams } from "@openrift/shared/schemas";
+import { z } from "zod";
+
+import { authedRoute } from "../_base.js";
+
+const TAG = "Admin - Cards";
+
+const BANS = "/api/admin/v1/cards/{id}/bans";
+
+const banResponseSchema = z.object({
+  id: z.string(),
+  cardId: z.string(),
+  formatId: z.string(),
+  formatName: z.string(),
+  circuit: z.string().nullable(),
+  bannedAt: isoDate.nullable(),
+  reason: z.string().nullable(),
+  createdAt: isoDateTime,
+});
+
+const formatIdSchema = z.string().min(1);
+const circuitSchema = z.string().min(1).nullable().optional();
+const reasonSchema = z.string().min(1).nullable().optional();
+
+/** All four verbs share the same path, distinguished by HTTP method. */
+export const adminCardBansContract = {
+  list: authedRoute
+    .route({ method: "GET", path: BANS, tags: [TAG] })
+    .input(idParamSchema)
+    .output(z.object({ bans: z.array(banResponseSchema) })),
+  create: authedRoute
+    .route({ method: "POST", path: BANS, tags: [TAG], successStatus: 201 })
+    .errors({
+      NOT_FOUND: { message: "Card not found" },
+      CONFLICT: { message: "Card is already banned in this format" },
+    })
+    .input(
+      withParams(idParamSchema, {
+        formatId: formatIdSchema,
+        circuit: circuitSchema,
+        bannedAt: isoDate.nullable(),
+        reason: reasonSchema,
+      }).refine((input) => input.bannedAt !== null || Boolean(input.circuit), {
+        message: "Only a circuit ban may be undated",
+        path: ["bannedAt"],
+      }),
+    )
+    .output(z.object({ ban: banResponseSchema })),
+  update: authedRoute
+    .route({ method: "PATCH", path: BANS, tags: [TAG] })
+    .errors({ NOT_FOUND: { message: "Ban not found" } })
+    .input(
+      withParams(idParamSchema, {
+        formatId: formatIdSchema,
+        circuit: circuitSchema,
+        bannedAt: isoDate.nullable().optional(),
+        reason: reasonSchema,
+      }).refine((input) => input.bannedAt !== null || Boolean(input.circuit), {
+        message: "Only a circuit ban may be undated",
+        path: ["bannedAt"],
+      }),
+    )
+    .output(z.object({ ban: banResponseSchema })),
+  remove: authedRoute
+    .route({ method: "DELETE", path: BANS, tags: [TAG], successStatus: 204 })
+    .errors({ NOT_FOUND: { message: "Ban not found" } })
+    .input(withParams(idParamSchema, { formatId: formatIdSchema, circuit: circuitSchema })),
+};
+
+export type AdminCardBansContract = typeof adminCardBansContract;
+export type CardBanResponse = z.infer<typeof banResponseSchema>;

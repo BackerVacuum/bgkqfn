@@ -1,0 +1,140 @@
+import type { Printing } from "@openrift/shared/types/catalog";
+import { create } from "zustand";
+
+import { createFrozenAnchor } from "@/lib/freeze-anchor";
+import type { FrozenAnchor } from "@/lib/freeze-anchor";
+
+interface AddedEntry {
+  printing: Printing;
+  quantity: number;
+  copyIds: string[];
+  pendingCount: number;
+}
+
+/** Which action Enter takes inside the popover; Shift+Enter is always the inverse. */
+export type VariantPopoverIntent = "add" | "remove";
+
+interface AddModeState {
+  addedItems: Map<string, AddedEntry>;
+  variantPopover: {
+    cardId: string;
+    setId?: string;
+    printingId?: string;
+    intent: VariantPopoverIntent;
+    anchorEl: HTMLElement;
+    anchor: FrozenAnchor;
+  } | null;
+
+  incrementPending: (printing: Printing) => void;
+  decrementPending: (printingId: string) => void;
+  recordAdd: (printing: Printing, copyId: string) => void;
+  recordUndo: (printingId: string) => void;
+  openVariants: (
+    cardId: string,
+    anchorEl: HTMLElement,
+    intent: VariantPopoverIntent,
+    setId?: string,
+    printingId?: string,
+  ) => void;
+  closeVariants: () => void;
+  /** Closes the popover when it is open on `anchorEl`; a control's press then does nothing else. */
+  closeVariantsOn: (anchorEl?: HTMLElement) => boolean;
+  reset: () => void;
+}
+
+export const useAddModeStore = create<AddModeState>()((set, get) => ({
+  addedItems: new Map(),
+  variantPopover: null,
+
+  incrementPending: (printing) =>
+    set((state) => {
+      const next = new Map(state.addedItems);
+      const existing = state.addedItems.get(printing.printingId);
+      // delete + set preserves insertion order (most recently touched last)
+      next.delete(printing.printingId);
+      next.set(printing.printingId, {
+        printing,
+        quantity: existing?.quantity ?? 0,
+        copyIds: existing?.copyIds ?? [],
+        pendingCount: (existing?.pendingCount ?? 0) + 1,
+      });
+      return { addedItems: next };
+    }),
+
+  decrementPending: (printingId) =>
+    set((state) => {
+      const existing = state.addedItems.get(printingId);
+      if (!existing || existing.pendingCount <= 0) {
+        return state;
+      }
+      const next = new Map(state.addedItems);
+      const newPending = existing.pendingCount - 1;
+      if (existing.quantity === 0 && newPending === 0) {
+        next.delete(printingId);
+      } else {
+        next.set(printingId, { ...existing, pendingCount: newPending });
+      }
+      return { addedItems: next };
+    }),
+
+  recordAdd: (printing, copyId) =>
+    set((state) => {
+      const next = new Map(state.addedItems);
+      const existing = state.addedItems.get(printing.printingId);
+      // delete + set preserves insertion order (most recently touched last)
+      next.delete(printing.printingId);
+      next.set(printing.printingId, {
+        printing,
+        quantity: (existing?.quantity ?? 0) + 1,
+        copyIds: [...(existing?.copyIds ?? []), copyId],
+        pendingCount: existing?.pendingCount ?? 0,
+      });
+      return { addedItems: next };
+    }),
+
+  recordUndo: (printingId) =>
+    set((state) => {
+      const existing = state.addedItems.get(printingId);
+      if (!existing) {
+        return state;
+      }
+      const next = new Map(state.addedItems);
+      const newCopyIds = existing.copyIds.slice(0, -1);
+      if (newCopyIds.length === 0 && existing.pendingCount === 0) {
+        next.delete(printingId);
+      } else {
+        next.delete(printingId);
+        next.set(printingId, {
+          ...existing,
+          quantity: existing.quantity - 1,
+          copyIds: newCopyIds,
+        });
+      }
+      return { addedItems: next };
+    }),
+
+  openVariants: (cardId, anchorEl, intent, setId, printingId) =>
+    set({
+      variantPopover: {
+        cardId,
+        setId,
+        printingId,
+        intent,
+        anchorEl,
+        anchor: createFrozenAnchor(anchorEl),
+      },
+    }),
+  closeVariants: () => set({ variantPopover: null }),
+  closeVariantsOn: (anchorEl) => {
+    if (!anchorEl || get().variantPopover?.anchorEl !== anchorEl) {
+      return false;
+    }
+    set({ variantPopover: null });
+    return true;
+  },
+  reset: () =>
+    set({
+      addedItems: new Map(),
+      variantPopover: null,
+    }),
+}));

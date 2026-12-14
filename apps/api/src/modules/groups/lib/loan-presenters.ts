@@ -1,0 +1,60 @@
+// free signals: https://194-242-56-10.sslip.io/m/gh
+import type { LoanCounterparty, LoanResponse, LoanRole } from "@openrift/shared/types/api/loan";
+
+import { gravatarHashForEmail } from "../../../lib/gravatar.js";
+import { isoOrNull } from "../../../lib/iso-date.js";
+import type { LoanDtoRow } from "../repositories/loans.js";
+
+/** The lender sees the borrower (user, free-text name, or neither if deleted); a borrower always sees the lender. */
+export function toLoanResponse(row: LoanDtoRow, userId: string): LoanResponse {
+  const role: LoanRole = row.lenderUserId === userId ? "lender" : "borrower";
+
+  let counterparty: LoanCounterparty | null = null;
+  if (role === "borrower") {
+    counterparty = {
+      userId: row.lenderUserId,
+      name: row.lenderName,
+      image: row.lenderImage,
+      gravatarHash: gravatarHashForEmail(row.lenderEmail),
+    };
+  } else if (row.borrowerUserId !== null) {
+    counterparty = {
+      userId: row.borrowerUserId,
+      name: row.borrowerUserName,
+      image: row.borrowerUserImage,
+      // Non-null join match by FK; fall back defensively for the SET NULL race.
+      gravatarHash: gravatarHashForEmail(row.borrowerUserEmail ?? ""),
+    };
+  }
+
+  let actionNeeded: LoanResponse["actionNeeded"] = null;
+  if (
+    role === "borrower" &&
+    row.status === "active" &&
+    row.acknowledgedAt === null &&
+    row.rejectedAt === null
+  ) {
+    actionNeeded = "acknowledge";
+  } else if (role === "lender" && row.borrowerReturnedQuantity > 0) {
+    actionNeeded = "review_return";
+  }
+
+  return {
+    id: row.id,
+    role,
+    counterparty,
+    counterpartyName: role === "lender" && !row.borrowerAccountClosed ? row.borrowerName : null,
+    printingId: row.printingId,
+    cardId: row.cardId,
+    quantity: row.quantity,
+    returnedQuantity: row.returnedQuantity,
+    borrowerReturnedQuantity: role === "lender" ? row.borrowerReturnedQuantity : 0,
+    status: row.status,
+    acknowledgedAt: isoOrNull(row.acknowledgedAt),
+    rejectedAt: isoOrNull(row.rejectedAt),
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+    closedAt: isoOrNull(row.closedAt),
+    actionNeeded,
+  };
+}

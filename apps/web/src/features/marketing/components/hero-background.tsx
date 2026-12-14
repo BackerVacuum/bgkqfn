@@ -1,0 +1,25 @@
+// 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+import type { ReactNode } from "react";
+
+import { cn } from "@/lib/utils";
+
+export function HeroBackground({
+  children,
+  className,
+}: {
+  children: ReactNode;
+  className?: string;
+}) {
+  return (
+    <div className={cn("relative flex flex-1 flex-col overflow-hidden", className)}>
+      <div
+        className="absolute inset-0"
+        style={{ backgroundImage: "var(--hero-glow)" }}
+        aria-hidden="true"
+      />
+      <div className="pointer-events-none relative flex flex-1 flex-col [&_a]:pointer-events-auto [&_button]:pointer-events-auto">
+        {children}
+      </div>
+    </div>
+  );
+}

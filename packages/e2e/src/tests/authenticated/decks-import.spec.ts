@@ -1,0 +1,631 @@
+import { readFileSync } from "node:fs";
+
+import { getCodeFromDeck } from "@piltoverarchive/riftbound-deck-codes";
+import type { APIRequestContext, Locator, Page } from "@playwright/test";
+
+import { expect, test } from "../../fixtures/test.js";
+import { isApiCall, isApiPath } from "../../helpers/api-endpoint.js";
+import { urlWithLanguagesDefault } from "../../helpers/catalog.js";
+import type { E2eState } from "../../helpers/constants.js";
+import { API_BASE_URL, STATE_FILE, WEB_BASE_URL } from "../../helpers/constants.js";
+import { connectToDb, deleteUser } from "../../helpers/db.js";
+
+type Sql = ReturnType<typeof connectToDb>;
+
+const OGS_ANNIE_FIERY_CODE = "OGS-001";
+const OGS_INCINERATE_CODE = "OGS-003";
+
+function loadDb(): Sql {
+  const state: E2eState = JSON.parse(readFileSync(STATE_FILE, "utf-8"));
+  return connectToDb(state.tempDbUrl);
+}
+
+async function signUp(request: APIRequestContext, email: string, password: string) {
+  const response = await request.post(`${API_BASE_URL}/api/auth/sign-up/email`, {
+    headers: { Origin: WEB_BASE_URL },
+    data: { email, password, name: "Deck Import E2E" },
+  });
+  expect(response.ok()).toBeTruthy();
+}
+
+async function signIn(request: APIRequestContext, email: string, password: string) {
+  const response = await request.post(`${API_BASE_URL}/api/auth/sign-in/email`, {
+    headers: { Origin: WEB_BASE_URL },
+    data: { email, password },
+  });
+  expect(response.ok()).toBeTruthy();
+}
+
+async function createAndLogin(page: Page): Promise<string> {
+  const sql = loadDb();
+  const email = `decks-import-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@test.com`;
+  const password = "DecksImportE2e1!";
+  try {
+    await signUp(page.request, email, password);
+    await sql`UPDATE users SET email_verified = true WHERE email = ${email}`;
+  } finally {
+    await sql.end();
+  }
+  await signIn(page.request, email, password);
+  return email;
+}
+
+function buildPiltoverSample(): string {
+  return getCodeFromDeck(
+    [
+      { cardCode: OGS_ANNIE_FIERY_CODE, count: 3 },
+      { cardCode: OGS_INCINERATE_CODE, count: 3 },
+    ],
+    [],
+    OGS_ANNIE_FIERY_CODE,
+  );
+}
+
+function buildTextSample(): string {
+  return ["Legend:", "1 Dark Child, Starter", "", "MainDeck:", "3 Incinerate", "2 Firestorm"].join(
+    "\n",
+  );
+}
+
+/** Positional TTS: index 0 = legend, 1 = chosen champion, 2+ = main deck. */
+function buildTtsSample(): string {
+  return [
+    "OGS-017-1",
+    `${OGS_ANNIE_FIERY_CODE}-1`,
+    `${OGS_INCINERATE_CODE}-1`,
+    `${OGS_INCINERATE_CODE}-1`,
+    `${OGS_INCINERATE_CODE}-1`,
+  ].join(" ");
+}
+
+async function goToImport(page: Page) {
+  await page.goto("/decks/import");
+  await expect(page.getByRole("heading", { name: "Import Deck" })).toBeVisible({ timeout: 15_000 });
+}
+
+/** The format select on both the input and the preview step. */
+function formatSelect(page: Page): Locator {
+  return page.getByLabel("Format", { exact: true });
+}
+
+async function selectImportFormat(page: Page, label: "Text" | "Deck Code" | "TTS") {
+  await formatSelect(page).click();
+  await page.getByRole("option", { name: label, exact: true }).click();
+}
+
+async function selectDeckCodeFormat(page: Page) {
+  await selectImportFormat(page, "Deck Code");
+  await expect(page.getByPlaceholder(/Piltover Archive deck code/iu)).toBeVisible();
+}
+
+async function advanceToPreviewWithPiltover(page: Page) {
+  await goToImport(page);
+  await selectDeckCodeFormat(page);
+  const code = buildPiltoverSample();
+  await page.getByPlaceholder(/Piltover Archive deck code/iu).fill(code);
+  await page.getByRole("button", { name: /^Parse$/u }).click();
+  await expect(page.getByRole("heading", { name: "Import Preview" })).toBeVisible({
+    timeout: 15_000,
+  });
+}
+
+test.describe("deck import", () => {
+  test.describe("step 1: input", () => {
+    let userEmail: string | undefined;
+
+    test.afterEach(async () => {
+      if (userEmail) {
+        await deleteUser(userEmail);
+        userEmail = undefined;
+      }
+    });
+
+    test("defaults to automatic detection and offers one option per format", async ({ page }) => {
+      userEmail = await createAndLogin(page);
+      await goToImport(page);
+
+      await expect(formatSelect(page)).toContainText("Detect automatically");
+      await expect(page.getByPlaceholder(/Paste your deck here/iu)).toBeVisible();
+
+      await formatSelect(page).click();
+      for (const label of ["Detect automatically", "Text", "Deck Code", "TTS"]) {
+        await expect(page.getByRole("option", { name: label, exact: true })).toBeVisible();
+      }
+      await page.keyboard.press("Escape");
+    });
+
+    test("switching format updates the textarea placeholder", async ({ page }) => {
+      userEmail = await createAndLogin(page);
+      await goToImport(page);
+
+      await selectImportFormat(page, "Text");
+      await expect(page.getByPlaceholder(/Legend:/u)).toBeVisible();
+
+      await selectImportFormat(page, "TTS");
+      await expect(page.getByPlaceholder(/OGN-001-1/u)).toBeVisible();
+    });
+
+    test("Parse button is disabled until the textarea has content", async ({ page }) => {
+      userEmail = await createAndLogin(page);
+      await goToImport(page);
+
+      await selectDeckCodeFormat(page);
+      const parseButton = page.getByRole("button", { name: /^Parse$/u });
+      await expect(parseButton).toBeDisabled();
+
+      await page.getByPlaceholder(/Piltover Archive deck code/iu).fill("ABCDEF");
+      await expect(parseButton).toBeEnabled();
+    });
+
+    test("external source links open in new tabs with rel=noreferrer", async ({ page }) => {
+      userEmail = await createAndLogin(page);
+      await goToImport(page);
+
+      await selectDeckCodeFormat(page);
+      const piltoverLink = page.getByRole("link", { name: "Piltover Archive" }).first();
+      await expect(piltoverLink).toHaveAttribute("target", "_blank");
+      await expect(piltoverLink).toHaveAttribute("rel", "noreferrer");
+      await expect(piltoverLink).toHaveAttribute("href", /piltoverarchive\.com/u);
+
+      await selectImportFormat(page, "TTS");
+      const ttsLink = page.getByRole("link", { name: "Tabletop Simulator mod" });
+      await expect(ttsLink).toHaveAttribute("href", /steamcommunity\.com/u);
+      await expect(ttsLink).toHaveAttribute("rel", "noreferrer");
+    });
+  });
+
+  test.describe("step 1: parse warnings", () => {
+    let userEmail: string | undefined;
+
+    test.afterEach(async () => {
+      if (userEmail) {
+        await deleteUser(userEmail);
+        userEmail = undefined;
+      }
+    });
+
+    test("invalid Piltover code surfaces a warning and stays on step 1", async ({ page }) => {
+      userEmail = await createAndLogin(page);
+      await goToImport(page);
+
+      await selectDeckCodeFormat(page);
+      await page.getByPlaceholder(/Piltover Archive deck code/iu).fill("NOT-A-REAL-CODE!!!");
+      await page.getByRole("button", { name: /^Parse$/u }).click();
+
+      await expect(page.getByText(/Invalid Piltover Archive deck code/u)).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Import Deck" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Import Preview" })).toHaveCount(0);
+    });
+
+    test("unparseable Text-format lines still advance to preview but note warnings", async ({
+      page,
+    }) => {
+      userEmail = await createAndLogin(page);
+      await goToImport(page);
+
+      await selectImportFormat(page, "Text");
+      await page
+        .getByPlaceholder(/Legend:/u)
+        .fill(["BogusZone:", "not-a-card-line", "3 Incinerate"].join("\n"));
+      await page.getByRole("button", { name: /^Parse$/u }).click();
+
+      await expect(page.getByRole("heading", { name: "Import Preview" })).toBeVisible({
+        timeout: 15_000,
+      });
+      await expect(page.getByText(/warning/u)).toBeVisible();
+    });
+  });
+
+  test.describe("step 2: preview (Piltover happy path)", () => {
+    let userEmail: string | undefined;
+
+    test.afterEach(async () => {
+      if (userEmail) {
+        await deleteUser(userEmail);
+        userEmail = undefined;
+      }
+    });
+
+    test("advances to preview, shows summary + defaults, and Back preserves the textarea", async ({
+      page,
+    }) => {
+      userEmail = await createAndLogin(page);
+      const code = buildPiltoverSample();
+
+      await goToImport(page);
+      await selectDeckCodeFormat(page);
+      await page.getByPlaceholder(/Piltover Archive deck code/iu).fill(code);
+      await page.getByRole("button", { name: /^Parse$/u }).click();
+
+      await expect(page.getByRole("heading", { name: "Import Preview" })).toBeVisible({
+        timeout: 15_000,
+      });
+      await expect(page.getByText(/^\d+ entr(?:y|ies) · \d+ cards?$/u)).toBeVisible();
+
+      await expect(page.getByText(/\d+ ready/u)).toBeVisible();
+
+      const deckNameField = page.getByLabel("Deck name");
+      await expect(deckNameField).toHaveValue("");
+      await expect(deckNameField).toHaveAttribute("placeholder", "Imported Deck");
+      await expect(formatSelect(page)).toContainText("Constructed");
+
+      await page.getByRole("button", { name: /^Back$/u }).click();
+      await expect(page.getByRole("heading", { name: "Import Deck" })).toBeVisible();
+      await expect(page.getByPlaceholder(/Piltover Archive deck code/iu)).toHaveValue(code);
+    });
+
+    test("importing creates the deck, saves cards, navigates, and shows a success toast", async ({
+      page,
+    }) => {
+      userEmail = await createAndLogin(page);
+      await advanceToPreviewWithPiltover(page);
+
+      const createPromise = page.waitForRequest((request) =>
+        isApiCall(request, "POST", "/api/v1/decks"),
+      );
+      const savePromise = page.waitForRequest((request) =>
+        isApiCall(request, "PUT", "/api/v1/decks/{id}/cards"),
+      );
+
+      const importButton = page.getByRole("button", { name: /^Import \d+ cards?$/u });
+      await expect(importButton).toBeEnabled();
+      await importButton.click();
+
+      const createRequest = await createPromise;
+      await savePromise;
+
+      const body = createRequest.postDataJSON() as { name?: string; format?: string };
+      expect(body.name).toBe("Imported Deck");
+      expect(body.format).toBe("constructed");
+
+      await expect(page).toHaveURL(urlWithLanguagesDefault("/decks/[0-9a-f-]{36}"), {
+        timeout: 15_000,
+      });
+      await expect(
+        page.getByText(/^Imported deck "Imported Deck" with \d+ cards\.$/u),
+      ).toBeVisible();
+    });
+  });
+
+  test.describe("step 2: deck options", () => {
+    let userEmail: string | undefined;
+
+    test.afterEach(async () => {
+      if (userEmail) {
+        await deleteUser(userEmail);
+        userEmail = undefined;
+      }
+    });
+
+    test("an empty deck name keeps Import enabled and a typed name wins", async ({ page }) => {
+      userEmail = await createAndLogin(page);
+      await advanceToPreviewWithPiltover(page);
+
+      const importButton = page.getByRole("button", { name: /^Import \d+ cards?$/u });
+      await expect(page.getByLabel("Deck name")).toHaveValue("");
+      await expect(importButton).toBeEnabled();
+
+      await page.getByLabel("Deck name").fill("Named By Hand");
+
+      const createPromise = page.waitForRequest((request) =>
+        isApiCall(request, "POST", "/api/v1/decks"),
+      );
+      const savePromise = page.waitForResponse((response) =>
+        isApiCall(response.request(), "PUT", "/api/v1/decks/{id}/cards"),
+      );
+      await importButton.click();
+      const createRequest = await createPromise;
+      const saveResponse = await savePromise;
+      expect(saveResponse.ok()).toBe(true);
+
+      const body = createRequest.postDataJSON() as { name?: string };
+      expect(body.name).toBe("Named By Hand");
+    });
+
+    test("selecting Freeform sends format=freeform in the createDeck payload", async ({ page }) => {
+      userEmail = await createAndLogin(page);
+      await advanceToPreviewWithPiltover(page);
+
+      await formatSelect(page).click();
+      await page.getByRole("option", { name: "Freeform" }).click();
+      await expect(formatSelect(page)).toContainText("Freeform");
+
+      const createPromise = page.waitForRequest((request) =>
+        isApiCall(request, "POST", "/api/v1/decks"),
+      );
+      const savePromise = page.waitForResponse((response) =>
+        isApiCall(response.request(), "PUT", "/api/v1/decks/{id}/cards"),
+      );
+
+      await page.getByRole("button", { name: /^Import \d+ cards?$/u }).click();
+      const createRequest = await createPromise;
+      const saveResponse = await savePromise;
+      expect(saveResponse.ok()).toBe(true);
+
+      const body = createRequest.postDataJSON() as { format?: string };
+      expect(body.format).toBe("freeform");
+    });
+  });
+
+  test.describe("step 2: entry actions", () => {
+    let userEmail: string | undefined;
+
+    test.afterEach(async () => {
+      if (userEmail) {
+        await deleteUser(userEmail);
+        userEmail = undefined;
+      }
+    });
+
+    function mixedTextSample(): string {
+      return ["MainDeck:", "3 Incinerate", "1 Totally Fake Card Name"].join("\n");
+    }
+
+    async function advanceFromMixedText(page: Page) {
+      await goToImport(page);
+      await selectImportFormat(page, "Text");
+      await page.getByPlaceholder(/Legend:/u).fill(mixedTextSample());
+      await page.getByRole("button", { name: /^Parse$/u }).click();
+      await expect(page.getByRole("heading", { name: "Import Preview" })).toBeVisible({
+        timeout: 15_000,
+      });
+    }
+
+    test("the needs-attention badge jumps to the first row that needs attention", async ({
+      page,
+    }) => {
+      userEmail = await createAndLogin(page);
+      await advanceFromMixedText(page);
+
+      // The badge is a control, not a label: it scrolls the list back to the
+      // first unresolved row, which is ordered among the matched ones.
+      const jump = page.getByRole("button", { name: /Jump to the first of 1 row/u });
+      await expect(jump).toHaveText("1 needs attention");
+      await jump.click();
+      // Name shows in the row and in the unresolved entry's search-field
+      // placeholder; scope to the first occurrence.
+      await expect(page.getByText("Totally Fake Card Name").first()).toBeInViewport();
+    });
+
+    test("skipping an unresolved entry adds a skipped badge without losing ready count", async ({
+      page,
+    }) => {
+      userEmail = await createAndLogin(page);
+      await advanceFromMixedText(page);
+
+      await expect(page.getByText("1 ready")).toBeVisible();
+      await expect(page.getByText("1 needs attention")).toBeVisible();
+
+      // Rows are sorted exact → needs-review → unresolved, so the last Skip
+      // button corresponds to the unresolved "Totally Fake" row.
+      const skipButtons = page.getByRole("button", { name: /^Skip$/u });
+      await expect(skipButtons).toHaveCount(2);
+      await skipButtons.last().click();
+
+      await expect(page.getByText("1 ready")).toBeVisible();
+      await expect(page.getByText("1 skipped")).toBeVisible();
+      await expect(page.getByText(/\d+ needs? attention/u)).toHaveCount(0);
+    });
+
+    test("resolving an unresolved entry via search flips it to ready", async ({ page }) => {
+      userEmail = await createAndLogin(page);
+      await advanceFromMixedText(page);
+
+      await expect(page.getByText("1 ready")).toBeVisible();
+
+      // Rows sort exact → needs-review → unresolved, so the last "Search
+      // catalog" button belongs to the unresolved "Totally Fake" row.
+      await page.getByRole("button", { name: "Search catalog" }).last().click();
+
+      await page.getByPlaceholder("Search cards…").fill("Garen");
+      // Debounced search (150ms) populates the listbox with catalog results.
+      const garenOption = page.getByRole("option", { name: /Garen/u }).first();
+      await expect(garenOption).toBeVisible({ timeout: 5000 });
+      await garenOption.click();
+
+      await expect(page.getByText("2 ready")).toBeVisible();
+      await expect(page.getByText(/\d+ needs? attention/u)).toHaveCount(0);
+    });
+
+    test("changing an entry's zone via the zone picker updates it", async ({ page }) => {
+      userEmail = await createAndLogin(page);
+      await advanceFromMixedText(page);
+
+      // Zone pickers use DB-sourced labels ("Main", not "Main Deck"); scope by
+      // has:getByText so the format picker's combobox isn't matched instead.
+      const mainDeckZonePicker = page
+        .getByRole("combobox")
+        .filter({ has: page.getByText("Main", { exact: true }) })
+        .first();
+      await expect(mainDeckZonePicker).toBeVisible({ timeout: 15_000 });
+
+      // Zone names appear only in the picker; both sample entries land in
+      // Main, hence a count of 2, not 4.
+      await expect(page.getByText("Main", { exact: true })).toHaveCount(2);
+      await mainDeckZonePicker.click();
+      await page.getByRole("option", { name: "Sideboard" }).click();
+      await expect(
+        page
+          .getByRole("combobox")
+          .filter({ has: page.getByText("Sideboard", { exact: true }) })
+          .first(),
+      ).toBeVisible();
+    });
+  });
+
+  test.describe("step 2: text format end-to-end", () => {
+    let userEmail: string | undefined;
+
+    test.afterEach(async () => {
+      if (userEmail) {
+        await deleteUser(userEmail);
+        userEmail = undefined;
+      }
+    });
+
+    test("imports a multi-zone text deck and the zones render in the editor", async ({ page }) => {
+      userEmail = await createAndLogin(page);
+      await goToImport(page);
+
+      await selectImportFormat(page, "Text");
+      await page.getByPlaceholder(/Legend:/u).fill(buildTextSample());
+      await page.getByRole("button", { name: /^Parse$/u }).click();
+
+      await expect(page.getByRole("heading", { name: "Import Preview" })).toBeVisible({
+        timeout: 15_000,
+      });
+      await page.getByLabel("Deck name").fill("Text Import E2E");
+
+      const savePromise = page.waitForRequest((request) =>
+        isApiCall(request, "PUT", "/api/v1/decks/{id}/cards"),
+      );
+      await page.getByRole("button", { name: /^Import \d+ cards?$/u }).click();
+      const saveRequest = await savePromise;
+
+      const savePayload = saveRequest.postDataJSON() as {
+        cards: { cardId: string; zone: string; quantity: number }[];
+      };
+      const zones = new Set((savePayload.cards ?? []).map((card) => card.zone));
+      expect(zones.has("legend")).toBe(true);
+      expect(zones.has("main")).toBe(true);
+
+      await expect(page).toHaveURL(urlWithLanguagesDefault("/decks/[0-9a-f-]{36}"), {
+        timeout: 15_000,
+      });
+      await expect(page.getByText("Text Import E2E").first()).toBeVisible({ timeout: 15_000 });
+    });
+  });
+
+  test.describe("step 2: tts format end-to-end", () => {
+    let userEmail: string | undefined;
+
+    test.afterEach(async () => {
+      if (userEmail) {
+        await deleteUser(userEmail);
+        userEmail = undefined;
+      }
+    });
+
+    test("imports a TTS-format deck and routes cards to main + champion zones", async ({
+      page,
+    }) => {
+      userEmail = await createAndLogin(page);
+      await goToImport(page);
+
+      await selectImportFormat(page, "TTS");
+      await page.getByPlaceholder(/OGN-001-1/u).fill(buildTtsSample());
+      await page.getByRole("button", { name: /^Parse$/u }).click();
+
+      await expect(page.getByRole("heading", { name: "Import Preview" })).toBeVisible({
+        timeout: 15_000,
+      });
+      await page.getByLabel("Deck name").fill("TTS Import E2E");
+
+      const savePromise = page.waitForRequest((request) =>
+        isApiCall(request, "PUT", "/api/v1/decks/{id}/cards"),
+      );
+      await page.getByRole("button", { name: /^Import \d+ cards?$/u }).click();
+      const saveRequest = await savePromise;
+
+      const savePayload = saveRequest.postDataJSON() as {
+        cards: { cardId: string; zone: string; quantity: number }[];
+      };
+      const zones = new Set((savePayload.cards ?? []).map((card) => card.zone));
+      expect(zones.has("champion")).toBe(true);
+
+      await expect(page).toHaveURL(urlWithLanguagesDefault("/decks/[0-9a-f-]{36}"), {
+        timeout: 15_000,
+      });
+    });
+  });
+
+  test.describe("step 2: mutation failures", () => {
+    let userEmail: string | undefined;
+
+    test.afterEach(async () => {
+      if (userEmail) {
+        await deleteUser(userEmail);
+        userEmail = undefined;
+      }
+    });
+
+    test("deck create failure shows an error toast and no save request fires", async ({ page }) => {
+      userEmail = await createAndLogin(page);
+
+      // Routes must be registered before navigating so the create is
+      // intercepted when the user clicks Import.
+      let saveRequestSeen = false;
+      await page.route(
+        (url) => isApiPath(url, "/api/v1/decks/{id}/cards"),
+        async (route) => {
+          if (route.request().method() === "PUT") {
+            saveRequestSeen = true;
+          }
+          await route.continue();
+        },
+      );
+      await page.route(
+        (url) => isApiPath(url, "/api/v1/decks"),
+        async (route) => {
+          if (route.request().method() === "POST") {
+            // Aborting, not fulfilling a 500: a hand-rolled body isn't the
+            // oRPC error shape, and the client would read it as a result.
+            await route.abort("failed");
+            return;
+          }
+          await route.continue();
+        },
+      );
+
+      await advanceToPreviewWithPiltover(page);
+      await page.getByRole("button", { name: /^Import \d+ cards?$/u }).click();
+
+      // QueryClient's default mutation onError owns this toast and prints the
+      // server's error text, which a mocked 500 doesn't pin down; just assert one appears.
+      await expect(page.locator("[data-sonner-toast][data-type='error']")).toBeVisible({
+        timeout: 15_000,
+      });
+      await expect(page).toHaveURL(/\/decks\/import$/u);
+      expect(saveRequestSeen).toBe(false);
+    });
+
+    test("card save failure shows an error toast and keeps the user on import", async ({
+      page,
+    }) => {
+      userEmail = await createAndLogin(page);
+
+      // The create succeeds and only the save fails, leaving a half-imported
+      // deck row in the DB; this test covers only the UX-visible failure.
+      await page.route(
+        (url) => isApiPath(url, "/api/v1/decks/{id}/cards"),
+        async (route) => {
+          if (route.request().method() === "PUT") {
+            await route.abort("failed");
+            return;
+          }
+          await route.continue();
+        },
+      );
+
+      await advanceToPreviewWithPiltover(page);
+      await page.getByRole("button", { name: /^Import \d+ cards?$/u }).click();
+
+      // The global mutation error handler owns this toast (see the test above).
+      await expect(page.locator("[data-sonner-toast][data-type='error']")).toBeVisible({
+        timeout: 15_000,
+      });
+      await expect(page).toHaveURL(/\/decks\/import$/u);
+    });
+  });
+
+  test.describe("access + SEO", () => {
+    test("sets the page title on /decks/import", async ({ authenticatedPage }) => {
+      const page = authenticatedPage;
+      await page.goto("/decks/import");
+      await expect(page).toHaveTitle(/Import Deck/u, { timeout: 15_000 });
+    });
+
+    // Anonymous → /login redirect for /decks/import is covered in the
+    // deck-list auth-gate suite; intentionally not duplicated here.
+  });
+});

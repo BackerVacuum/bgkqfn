@@ -1,0 +1,189 @@
+// 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+import { PROFILE_BIO_MAX_LENGTH, validateProfileBio } from "@openrift/shared/profile-bio";
+import { useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { z } from "zod/v4";
+
+import { SettingsRow } from "@/components/layout/settings-row";
+import { SettingsSection } from "@/components/layout/settings-section";
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
+import { AccountForm, AccountFormSubmit } from "@/features/account/components/account-form";
+import { FieldSavedNote } from "@/features/account/components/field-saved-note";
+import { useAccountForm } from "@/features/account/hooks/use-account-form";
+import { useFieldDraft } from "@/features/account/hooks/use-field-draft";
+import { useUpdateUserField } from "@/features/account/hooks/use-update-user-field";
+import { authClient } from "@/features/account/lib/auth-client";
+import { sessionQueryOptions } from "@/lib/auth-session";
+import { m } from "@/paraglide/messages.js";
+
+export interface PublicProfileValues {
+  bio: string | null;
+  profileShowRiotId: boolean;
+  profileShowCollection: boolean;
+  profileShowLastActive: boolean;
+  profileShowReferralTier: boolean;
+}
+
+type ProfileToggle = Exclude<keyof PublicProfileValues, "bio">;
+
+function toggles(): { key: ProfileToggle; label: string; description: string }[] {
+  return [
+    {
+      key: "profileShowRiotId",
+      label: m.profile_public_toggle_riot_id_label(),
+      description: m.profile_public_toggle_riot_id_description(),
+    },
+    {
+      key: "profileShowCollection",
+      label: m.profile_public_toggle_collection_label(),
+      description: m.profile_public_toggle_collection_description(),
+    },
+    {
+      key: "profileShowLastActive",
+      label: m.profile_public_toggle_last_active_label(),
+      description: m.profile_public_toggle_last_active_description(),
+    },
+    {
+      key: "profileShowReferralTier",
+      label: m.profile_public_toggle_referral_tier_label(),
+      description: m.profile_public_toggle_referral_tier_description(),
+    },
+  ];
+}
+
+export function PublicProfileSection({
+  userId,
+  values,
+}: {
+  userId: string;
+  values: PublicProfileValues;
+}) {
+  return (
+    <SettingsSection
+      title={m.profile_public_title()}
+      description={m.profile_public_description()}
+      contentClassName="gap-6"
+    >
+      <BioForm key={userId} defaultBio={values.bio ?? ""} />
+      <div className="flex flex-col gap-4">
+        {toggles().map((toggle) => (
+          <ProfileToggleRow key={toggle.key} toggle={toggle} checked={values[toggle.key]} />
+        ))}
+      </div>
+    </SettingsSection>
+  );
+}
+
+const bioSchema = z.object({
+  bio: z.string().superRefine((value, ctx) => {
+    const result = validateProfileBio(value);
+    if (!result.ok) {
+      ctx.addIssue({ code: "custom", message: result.reason });
+    }
+  }),
+});
+
+type BioValues = z.infer<typeof bioSchema>;
+
+function BioForm({ defaultBio }: { defaultBio: string }) {
+  const form = useAccountForm(bioSchema);
+  const {
+    ref: fieldRef,
+    draft,
+    handleInput: handleDraftInput,
+  } = useFieldDraft<HTMLTextAreaElement>();
+  const { save, loading, success } = useUpdateUserField(form, {
+    saveFailed: m.profile_public_save_error(),
+    onServerError: (error) =>
+      form.setError(error.code === "INVALID_BIO" ? "bio" : "root", {
+        message: error.message ?? m.profile_public_save_error(),
+      }),
+  });
+  const error = form.errors.bio;
+
+  async function onSubmit(values: BioValues) {
+    // An empty string normalizes to null server-side (clears the field).
+    await save({ bio: values.bio.trim() });
+  }
+
+  return (
+    <AccountForm onInput={form.handleInput} onSubmit={form.handleSubmit(onSubmit)}>
+      <FieldGroup>
+        {form.errors.root !== undefined && <FieldError>{form.errors.root}</FieldError>}
+        <Field data-invalid={error !== undefined}>
+          <FieldLabel htmlFor="bio">{m.profile_public_bio_label()}</FieldLabel>
+          <Textarea
+            ref={fieldRef}
+            id="bio"
+            name="bio"
+            rows={2}
+            autoComplete="off"
+            maxLength={PROFILE_BIO_MAX_LENGTH}
+            defaultValue={defaultBio}
+            placeholder={m.profile_public_bio_placeholder()}
+            aria-invalid={error !== undefined}
+            onInput={handleDraftInput}
+          />
+          <div className="flex items-center justify-between gap-2">
+            <FieldDescription>
+              {m.profile_public_bio_hint({
+                count: (draft ?? defaultBio).length,
+                max: PROFILE_BIO_MAX_LENGTH,
+              })}
+            </FieldDescription>
+            <AccountFormSubmit
+              pending={loading}
+              disabled={loading || draft === undefined || draft.trim() === defaultBio}
+            >
+              {m.common_save()}
+            </AccountFormSubmit>
+          </div>
+          {error !== undefined && <FieldError>{error}</FieldError>}
+          {success && <FieldSavedNote>{m.profile_public_bio_updated()}</FieldSavedNote>}
+        </Field>
+      </FieldGroup>
+    </AccountForm>
+  );
+}
+
+function ProfileToggleRow({
+  toggle,
+  checked,
+}: {
+  toggle: ReturnType<typeof toggles>[number];
+  checked: boolean;
+}) {
+  const [pending, setPending] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const queryClient = useQueryClient();
+  const id = `public-profile-${toggle.key}`;
+
+  async function onChange(next: boolean) {
+    setPending(true);
+    setFailed(false);
+    const result = await authClient.updateUser({ [toggle.key]: next }).catch(() => null);
+    if (!result || result.error) {
+      setFailed(true);
+    } else {
+      await queryClient.invalidateQueries({ queryKey: sessionQueryOptions().queryKey });
+    }
+    setPending(false);
+  }
+
+  return (
+    <SettingsRow
+      label={toggle.label}
+      htmlFor={id}
+      description={failed ? m.profile_public_save_error() : toggle.description}
+    >
+      <Switch
+        id={id}
+        checked={checked}
+        disabled={pending}
+        onCheckedChange={(next: boolean) => void onChange(next)}
+      />
+    </SettingsRow>
+  );
+}

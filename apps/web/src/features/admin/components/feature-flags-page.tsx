@@ -1,0 +1,432 @@
+import type { FeatureFlagResponse } from "@openrift/shared/types/api/admin";
+import { PlusIcon } from "lucide-react";
+import { useState } from "react";
+
+import { Heading } from "@/components/heading";
+import { PageDescription } from "@/components/layout/page-top-bar";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { FieldError } from "@/components/ui/field";
+import { RowList, RowListItem } from "@/components/ui/row-list";
+import { SectionHeading } from "@/components/ui/section-heading";
+import { Switch } from "@/components/ui/switch";
+import {
+  DraftSelect,
+  DraftTextInput,
+  TextCell,
+} from "@/features/admin/components/admin-crud-shared";
+import { AdminPageTopBar } from "@/features/admin/components/admin-page-top-bar";
+import { AdminTable } from "@/features/admin/components/admin-table";
+import type {
+  AdminCellSlotProps,
+  AdminColumnDef,
+  AdminDraftSlotProps,
+} from "@/features/admin/components/admin-table";
+import {
+  useCreateFeatureFlag,
+  useDeleteFeatureFlag,
+  useDeleteFeatureFlagOverride,
+  useFeatureFlagOverrides,
+  useFeatureFlags,
+  useToggleFeatureFlag,
+  useUpsertFeatureFlagOverride,
+} from "@/features/admin/hooks/use-admin-feature-flags";
+import { useAdminUsers } from "@/features/admin/hooks/use-admin-users";
+import { isValidKebabKey } from "@/features/admin/lib/admin-slug";
+import { errorText } from "@/lib/error-text";
+import { runReportedMutation } from "@/lib/run-reported-mutation";
+
+interface FlagDraft {
+  key: string;
+  description: string;
+}
+
+// Flags that application code checks. Other keys are stored but have no effect.
+interface KnownFlag {
+  key: string;
+  description: string;
+}
+
+const KNOWN_FLAGS: KnownFlag[] = [
+  {
+    key: "glossary",
+    description: "Show the glossary page (symbols, keywords) and header link",
+  },
+  {
+    key: "price-history",
+    description: "Show the Value Over Time chart on the collection stats page",
+  },
+  {
+    key: "help-how-to-play",
+    description: "Show the How to Play Riftbound help article",
+  },
+  {
+    key: "board-states",
+    description: "Show board states (/board-states), their header link, and the editor",
+  },
+  {
+    key: "deck-builder-beta",
+    description:
+      "Use the beta deck builder (Build and Deck modes). Users switch this on for themselves in settings or from the editor banner",
+  },
+  {
+    key: "catalog-workspace",
+    description:
+      "Show the new catalog admin (Cards, Printings, Faces queues and split views) in place of Review, Cards and Printing Desk",
+  },
+];
+
+function FlagKeyCell({ row }: AdminCellSlotProps<FeatureFlagResponse>) {
+  if (!row) {
+    return null;
+  }
+  const known = KNOWN_FLAGS.find((kf) => kf.key === row.key);
+  return (
+    <div>
+      <span className="font-mono text-sm">{row.key}</span>
+      {known && <p className="text-muted-foreground mt-0.5 text-xs">{known.description}</p>}
+    </div>
+  );
+}
+
+function FlagDescriptionCell({ row }: AdminCellSlotProps<FeatureFlagResponse>) {
+  if (!row) {
+    return null;
+  }
+  return (
+    row.description || <span className="text-muted-foreground text-sm italic">No description</span>
+  );
+}
+
+function FlagStatusCell({ row }: AdminCellSlotProps<FeatureFlagResponse>) {
+  const toggleMutation = useToggleFeatureFlag();
+  if (!row) {
+    return null;
+  }
+  return (
+    <div className="flex items-center gap-2">
+      <Switch
+        checked={row.enabled}
+        onCheckedChange={(checked: boolean) =>
+          toggleMutation.mutate({ key: row.key, enabled: checked })
+        }
+        disabled={toggleMutation.isPending}
+      />
+      <Badge variant={row.enabled ? "default" : "secondary"}>{row.enabled ? "On" : "Off"}</Badge>
+    </div>
+  );
+}
+
+const globalFlagColumns: AdminColumnDef<FeatureFlagResponse, FlagDraft>[] = [
+  {
+    header: "Key",
+    sortValue: (f) => f.key,
+    cell: <FlagKeyCell />,
+    addCell: (
+      <DraftTextInput<FlagDraft>
+        field="key"
+        placeholder="deck-builder"
+        letterCase="lower"
+        className="w-48 font-mono"
+      />
+    ),
+  },
+  {
+    header: "Description",
+    cell: <FlagDescriptionCell />,
+    addCell: (
+      <DraftTextInput<FlagDraft> field="description" placeholder="What this flag controls" />
+    ),
+  },
+  {
+    header: "Status",
+    width: "w-24",
+    cell: <FlagStatusCell />,
+  },
+];
+
+function GlobalFlagsSection() {
+  const { data } = useFeatureFlags();
+  const createMutation = useCreateFeatureFlag({ inlineError: true });
+  const deleteMutation = useDeleteFeatureFlag();
+  const { flags } = data;
+
+  const existingKeys = new Set(flags.map((flag) => flag.key));
+  const missingKnown = KNOWN_FLAGS.filter((kf) => !existingKeys.has(kf.key));
+
+  return (
+    <div className="space-y-6">
+      <AdminTable
+        columns={globalFlagColumns}
+        data={flags}
+        getRowKey={(f) => f.key}
+        emptyText="No feature flags yet."
+        toolbar={
+          <PageDescription>
+            Feature flags take effect on the next page load for all users.
+          </PageDescription>
+        }
+        add={{
+          emptyDraft: { key: "", description: "" },
+          onSave: (d) =>
+            createMutation.mutateAsync({
+              key: d.key.trim(),
+              description: d.description.trim() || null,
+            }),
+          validate: (d) => {
+            const key = d.key.trim();
+            if (!key) {
+              return "Key is required";
+            }
+            if (!isValidKebabKey(key)) {
+              return "Key must be kebab-case (e.g. deck-builder)";
+            }
+            return null;
+          },
+          label: "Add Custom Flag",
+        }}
+        delete={{
+          onDelete: (f) => deleteMutation.mutateAsync(f.key),
+        }}
+      />
+
+      {missingKnown.length > 0 && (
+        <div className="flex flex-col gap-2">
+          <SectionHeading as="h2">Available flags</SectionHeading>
+          <RowList>
+            {missingKnown.map((known) => (
+              <KnownFlagRow
+                key={known.key}
+                known={known}
+                onCreate={(description) =>
+                  createMutation.mutateAsync({
+                    key: known.key,
+                    description,
+                    enabled: false,
+                  })
+                }
+              />
+            ))}
+          </RowList>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function KnownFlagRow({
+  known,
+  onCreate,
+}: {
+  known: KnownFlag;
+  onCreate: (description: string) => Promise<unknown>;
+}) {
+  const [pending, setPending] = useState(false);
+  const [saveError, setSaveError] = useState("");
+
+  async function handleCreate() {
+    setPending(true);
+    setSaveError("");
+    await runReportedMutation(
+      () => onCreate(known.description),
+      (error) => setSaveError(errorText(error, "Creation failed")),
+    );
+    setPending(false);
+  }
+
+  return (
+    <RowListItem className="gap-4">
+      <div className="min-w-0 flex-1">
+        <span className="text-muted-foreground font-mono text-sm">{known.key}</span>
+        <p className="text-muted-foreground mt-0.5 text-xs">{known.description}</p>
+      </div>
+      <Button
+        variant="ghost"
+        size="sm"
+        className="-mr-2.5"
+        onClick={() => void handleCreate()}
+        pending={pending}
+      >
+        <PlusIcon className="size-3.5" />
+        Set up
+      </Button>
+      {saveError && <FieldError className="text-xs">{saveError}</FieldError>}
+    </RowListItem>
+  );
+}
+
+interface OverrideRow {
+  userId: string;
+  userName: string | null;
+  userEmail: string;
+  flagKey: string;
+  enabled: boolean;
+}
+
+interface OverrideDraft {
+  userId: string;
+  flagKey: string;
+  enabled: boolean;
+}
+
+function OverrideUserCell({ row }: AdminCellSlotProps<OverrideRow>) {
+  if (!row) {
+    return null;
+  }
+  return (
+    <span className="text-sm">
+      {row.userName ?? row.userEmail}
+      {row.userName ? <span className="text-muted-foreground ml-1">({row.userEmail})</span> : null}
+    </span>
+  );
+}
+
+function OverrideStatusCell({ row }: AdminCellSlotProps<OverrideRow>) {
+  const upsertMutation = useUpsertFeatureFlagOverride();
+  if (!row) {
+    return null;
+  }
+  return (
+    <div className="flex items-center gap-2">
+      <Switch
+        checked={row.enabled}
+        onCheckedChange={(checked: boolean) =>
+          upsertMutation.mutate({ userId: row.userId, flagKey: row.flagKey, enabled: checked })
+        }
+        disabled={upsertMutation.isPending}
+      />
+      <Badge variant={row.enabled ? "default" : "secondary"}>{row.enabled ? "On" : "Off"}</Badge>
+    </div>
+  );
+}
+
+function OverrideUserAddSelect(slot: AdminDraftSlotProps<OverrideDraft>) {
+  const { data: usersData } = useAdminUsers();
+  const users = usersData.users.toSorted((a, b) =>
+    (a.name ?? a.email).localeCompare(b.name ?? b.email),
+  );
+  return (
+    <DraftSelect<OverrideDraft>
+      {...slot}
+      field="userId"
+      items={users.map((u) => ({
+        value: u.id,
+        label: u.name ? `${u.name} (${u.email})` : u.email,
+      }))}
+      label="User"
+      placeholder="Select user..."
+      size="sm"
+    />
+  );
+}
+
+function OverrideFlagAddSelect(slot: AdminDraftSlotProps<OverrideDraft>) {
+  const { data: flagsData } = useFeatureFlags();
+  const flagKeys = flagsData.flags.map((f) => f.key).toSorted();
+  return (
+    <DraftSelect<OverrideDraft>
+      {...slot}
+      field="flagKey"
+      items={flagKeys.map((key) => ({ value: key, label: key, className: "font-mono" }))}
+      label="Flag"
+      placeholder="Select flag..."
+      size="sm"
+      className="font-mono"
+    />
+  );
+}
+
+function OverrideStatusAddCell({ draft, setDraft }: AdminDraftSlotProps<OverrideDraft>) {
+  if (!draft || !setDraft) {
+    return null;
+  }
+  return (
+    <div className="flex items-center justify-center gap-2">
+      <Switch
+        checked={draft.enabled}
+        onCheckedChange={(checked: boolean) => setDraft((prev) => ({ ...prev, enabled: checked }))}
+      />
+      <Badge variant={draft.enabled ? "default" : "secondary"}>
+        {draft.enabled ? "On" : "Off"}
+      </Badge>
+    </div>
+  );
+}
+
+const overrideColumns: AdminColumnDef<OverrideRow, OverrideDraft>[] = [
+  {
+    header: "User",
+    sortValue: (r) => r.userName ?? r.userEmail,
+    cell: <OverrideUserCell />,
+    addCell: <OverrideUserAddSelect />,
+  },
+  {
+    header: "Flag",
+    sortValue: (r) => r.flagKey,
+    cell: <TextCell<OverrideRow> value={(row) => row.flagKey} className="font-mono text-sm" />,
+    addCell: <OverrideFlagAddSelect />,
+  },
+  {
+    header: "Override",
+    width: "w-24",
+    cell: <OverrideStatusCell />,
+    addCell: <OverrideStatusAddCell />,
+  },
+];
+
+function OverridesSection() {
+  const { data } = useFeatureFlagOverrides();
+  const upsertMutation = useUpsertFeatureFlagOverride({ inlineError: true });
+  const deleteMutation = useDeleteFeatureFlagOverride();
+
+  return (
+    <AdminTable
+      columns={overrideColumns}
+      data={data.overrides}
+      getRowKey={(r) => `${r.userId}-${r.flagKey}`}
+      defaultSort={{ column: "User", direction: "asc" }}
+      emptyText="No per-user overrides."
+      toolbar={
+        <PageDescription>Per-user overrides take precedence over global defaults.</PageDescription>
+      }
+      add={{
+        emptyDraft: { userId: "", flagKey: "", enabled: true },
+        onSave: (d) =>
+          upsertMutation.mutateAsync({
+            userId: d.userId,
+            flagKey: d.flagKey,
+            enabled: d.enabled,
+          }),
+        validate: (d) => {
+          if (!d.userId) {
+            return "User is required";
+          }
+          if (!d.flagKey) {
+            return "Flag is required";
+          }
+          return null;
+        },
+        label: "Add Override",
+      }}
+      delete={{
+        onDelete: (r) => deleteMutation.mutateAsync({ userId: r.userId, flagKey: r.flagKey }),
+      }}
+    />
+  );
+}
+
+export function FeatureFlagsPage() {
+  return (
+    <div className="space-y-8">
+      <AdminPageTopBar title="Feature Flags" />
+      <div className="space-y-2">
+        <Heading level={2}>Global Flags</Heading>
+        <GlobalFlagsSection />
+      </div>
+      <div className="space-y-2">
+        <Heading level={2}>Per-User Overrides</Heading>
+        <OverridesSection />
+      </div>
+    </div>
+  );
+}

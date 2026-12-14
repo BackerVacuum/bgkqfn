@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Deploy by pulling pre-built images from GHCR and restarting services.
+# The IMAGE_TAG in .env controls which version runs (latest, preview, v1.2.3).
+
+cd "$(dirname "$0")"
+
+LOCKFILE="${DEPLOY_LOCKFILE:-/tmp/openrift-deploy.lock}"
+if [ -f "$LOCKFILE" ]; then
+  echo "Deploy already running (lockfile: $LOCKFILE), exiting."
+  exit 1
+fi
+touch "$LOCKFILE"
+
+# On normal exit, remove lockfile
+trap 'rm -f "$LOCKFILE"' EXIT
+# On signal (SSH disconnect, Ctrl-C, kill), kill all child processes first
+trap 'trap - INT TERM HUP; kill -- -$$ 2>/dev/null' INT TERM HUP
+
+version_at_least() {
+  [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -n1)" = "$2" ]
+}
+
+# The staged restart below and the healthcheck start_interval in
+# docker-compose.yml need Compose 2.20.2+ and Docker Engine 25+ (API 1.44).
+echo "==> Checking Docker and Compose versions..."
+compose_version="$(docker compose version --short)"
+compose_version="${compose_version#v}"
+engine_api="$(docker version --format '{{.Server.APIVersion}}')"
+if ! version_at_least "$compose_version" 2.20.2; then
+  echo "Docker Compose $compose_version is older than 2.20.2, aborting before anything is stopped."
+  exit 1
+fi
+if ! version_at_least "$engine_api" 1.44; then
+  echo "Docker Engine API $engine_api is older than 1.44 (Engine 25), aborting before anything is stopped."
+  exit 1
+fi
+if ! docker compose config --quiet; then
+  echo "docker-compose.yml does not validate, aborting before anything is stopped."
+  exit 1
+fi
+
+echo "==> Ensuring data directories exist..."
+mkdir -p data/postgres media/cards media/sets
+
+echo "==> Pulling images..."
+pull_retries=3
+for i in $(seq 1 "$pull_retries"); do
+  if docker compose pull; then
+    break
+  fi
+  if [ "$i" -eq "$pull_retries" ]; then
+    echo "Image pull failed after $pull_retries attempts, aborting."
+    exit 1
+  fi
+  wait=$((i * 10))
+  echo "Pull attempt $i/$pull_retries failed, retrying in ${wait}s..."
+  sleep "$wait"
+done
+
+# One service at a time, so the others keep serving while it restarts. A single
+# `up` stops api, web and proxy before it starts any of them. api goes first
+# because it runs the migrations; proxy before web so the new hashed chunks
+# exist before new HTML references them. Each --wait blocks until that service
+# is healthy, and a failure stops the script with the remaining services on the
+# old version. The final `up` starts whatever is left (the bot) and makes the
+# Cloudflare purge below wait until everything is healthy.
+restart_stage() {
+  echo "==> Restarting $1..."
+  if ! docker compose up -d --no-deps --wait "$1"; then
+    echo "ERROR: $1 did not become healthy; services after it still run the previous version."
+    docker compose ps
+    exit 1
+  fi
+}
+restart_stage db
+restart_stage api
+restart_stage proxy
+restart_stage web
+
+echo "==> Starting remaining services..."
+docker compose up -d --wait
+
+# Purge the Cloudflare edge cache — targeted, not purge_everything. Anonymous
+# visitors are served an edge-cached SSR shell (public pages: max-age=300,
+# stale-while-revalidate=3600) and edge-cached API responses (catalog/init:
+# max-age=3600, stale-while-revalidate=86400). Both must be purged on deploy:
+# the shell so it references the new /assets/*.js chunks, the API so a release
+# that changes a response schema can't serve old-shape payloads to new clients
+# for up to the SWR window. What is deliberately NOT purged: /assets/ and
+# /media/ — content-hashed, immutable, can never be stale. Purging them only
+# forces the next visitor to re-pull every chunk cold from origin (~10s page
+# loads after each release), and keeping the old chunks warm at the edge means
+# tabs still running the previous bundle keep lazy-loading successfully.
+#
+# The prefix list below mirrors the anonymous-HTML allowlist in
+# apps/web/src/lib/page-cache.ts (EXACT_PATHS + PREFIX_PATHS) plus /api/.
+# When that allowlist changes, update this list too.
+#
+# Prefixes are host-scoped, so preview (preview.openrift.app) can run the same
+# purge without evicting stable's cache — set CLOUDFLARE_PURGE_HOST per
+# instance. Reuses the same CLOUDFLARE_* creds the API uses; read straight
+# from .env so nothing is duplicated.
+read_env_var() {
+  local value
+  value="$(grep -E "^$1=" .env | tail -n1 | cut -d= -f2- || true)"
+  # Strip optional surrounding double quotes and any trailing CR (CRLF .env).
+  value="${value%\"}"; value="${value#\"}"; value="${value%$'\r'}"
+  printf '%s' "$value"
+}
+
+purge_cloudflare_cache() {
+  local token zone host
+  token="$(read_env_var CLOUDFLARE_API_TOKEN)"
+  zone="$(read_env_var CLOUDFLARE_ZONE_ID)"
+  host="$(read_env_var CLOUDFLARE_PURGE_HOST)"
+
+  if [ -z "$token" ] || [ -z "$zone" ]; then
+    echo "==> CLOUDFLARE_API_TOKEN / CLOUDFLARE_ZONE_ID not set in .env; skipping cache purge."
+    return 0
+  fi
+
+  if [ -z "$host" ]; then
+    # Pre-CLOUDFLARE_PURGE_HOST .env. Fall back to the old full purge so the
+    # deploy still rolls the new version out, but say what's being lost.
+    echo "==> CLOUDFLARE_PURGE_HOST not set in .env; falling back to purge_everything."
+    echo "    Set it (e.g. CLOUDFLARE_PURGE_HOST=openrift.app) to keep hashed assets cached across deploys."
+    if curl -fsS -X POST \
+        "https://api.cloudflare.com/client/v4/zones/${zone}/purge_cache" \
+        -H "Authorization: Bearer ${token}" \
+        -H "Content-Type: application/json" \
+        --data '{"purge_everything":true}' -o /dev/null; then
+      echo "Cloudflare cache purged (everything)."
+    else
+      echo "WARNING: Cloudflare cache purge failed; edge may serve the old shell for up to ~1h."
+    fi
+    return 0
+  fi
+
+  echo "==> Purging Cloudflare cache for ${host} (HTML shells + API, keeping hashed assets)..."
+  # One purge type per API request, so two calls: prefixes, then the root URL
+  # (the root can't be a prefix — "host/" would match everything).
+  local ok=1
+  curl -fsS -X POST \
+      "https://api.cloudflare.com/client/v4/zones/${zone}/purge_cache" \
+      -H "Authorization: Bearer ${token}" \
+      -H "Content-Type: application/json" \
+      --data "{\"prefixes\":[\"${host}/api/\",\"${host}/cards\",\"${host}/sets\",\"${host}/errata\",\"${host}/rules\",\"${host}/privacy-policy\",\"${host}/promos\",\"${host}/products\",\"${host}/help\",\"${host}/meta\",\"${host}/changelog\",\"${host}/roadmap\",\"${host}/features\",\"${host}/support\",\"${host}/legal-notice\",\"${host}/glossary\",\"${host}/developers\",\"${host}/decks/share/\",\"${host}/collections/share/\",\"${host}/lists/share/\",\"${host}/tier-lists/share/\",\"${host}/users/share/\"]}" \
+      -o /dev/null || ok=0
+  curl -fsS -X POST \
+      "https://api.cloudflare.com/client/v4/zones/${zone}/purge_cache" \
+      -H "Authorization: Bearer ${token}" \
+      -H "Content-Type: application/json" \
+      --data "{\"files\":[\"https://${host}/\"]}" \
+      -o /dev/null || ok=0
+  if [ "$ok" -eq 1 ]; then
+    echo "Cloudflare cache purged."
+  else
+    # A failed purge shouldn't fail the deploy — the app still works, the edge
+    # just clears on its own within the stale-while-revalidate window. Stale
+    # shells are also no longer broken: the old chunks they reference stay
+    # cached at the edge.
+    echo "WARNING: Cloudflare cache purge failed; edge may serve the old shell for up to ~1h."
+  fi
+}
+purge_cloudflare_cache
+
+echo "==> Cleaning up old images..."
+# Prod and preview share this VPS, so their deploys can overlap and the daemon
+# only allows one prune at a time ("a prune operation is already running").
+# The losing side just leaves old layers behind until the next deploy, which is
+# not worth failing a deploy that already swapped in the new images.
+docker image prune -f || echo "WARNING: image prune skipped; old layers stay until the next deploy."
+
+echo "==> Done. Current status:"
+docker compose ps

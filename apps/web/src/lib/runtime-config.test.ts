@@ -1,0 +1,55 @@
+// 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+import { describe, expect, it } from "vitest";
+
+import { runtimeConfigScript } from "./runtime-config";
+
+describe("runtimeConfigScript", () => {
+  it("serializes a Sentry DSN and the app environment onto globalThis", () => {
+    const script = runtimeConfigScript({
+      sentryDsn: "https://abc@o0.ingest.sentry.io/1",
+      appEnv: "preview",
+    });
+    expect(script).toBe(
+      'globalThis.__OPENRIFT_CONFIG__={"sentryDsn":"https://abc@o0.ingest.sentry.io/1","appEnv":"preview"};',
+    );
+  });
+
+  it("defaults missing DSN to an empty string", () => {
+    const script = runtimeConfigScript({ sentryDsn: "", appEnv: "production" });
+    expect(script).toBe('globalThis.__OPENRIFT_CONFIG__={"sentryDsn":"","appEnv":"production"};');
+  });
+
+  it("escapes '</' so a DSN cannot close the surrounding <script> block", () => {
+    const script = runtimeConfigScript({
+      sentryDsn: "</script><script>alert(1)</script>",
+      appEnv: "development",
+    });
+    expect(script).not.toContain("</script>");
+    expect(script).toContain(String.raw`\u003c/script>`);
+  });
+
+  it("escapes U+2028 and U+2029 line separators", () => {
+    const lineSep = String.fromCodePoint(0x20_28);
+    const paraSep = String.fromCodePoint(0x20_29);
+    const script = runtimeConfigScript({
+      sentryDsn: `pre${lineSep}mid${paraSep}post`,
+      appEnv: "development",
+    });
+    expect(script).not.toContain(lineSep);
+    expect(script).not.toContain(paraSep);
+    expect(script).toContain(String.raw`\u2028`);
+    expect(script).toContain(String.raw`\u2029`);
+  });
+
+  it("carries the operator's legal page URLs and omits unset ones", () => {
+    const script = runtimeConfigScript({
+      sentryDsn: "",
+      appEnv: "production",
+      legalNoticeUrl: "https://example.com/legal-notice",
+      privacyPolicyUrl: undefined,
+    });
+    expect(script).toBe(
+      'globalThis.__OPENRIFT_CONFIG__={"sentryDsn":"","appEnv":"production","legalNoticeUrl":"https://example.com/legal-notice"};',
+    );
+  });
+});

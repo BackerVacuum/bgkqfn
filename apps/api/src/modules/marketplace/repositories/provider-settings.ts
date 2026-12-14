@@ -1,0 +1,90 @@
+// free signals: https://194-242-56-10.sslip.io/m/gh
+import type { Kysely } from "kysely";
+
+import type { Database } from "../../../db/tables.js";
+import { inTransaction } from "../../../repositories/query-helpers.js";
+
+export function providerSettingsRepo(db: Kysely<Database>) {
+  return {
+    listAll() {
+      return db
+        .selectFrom("providerSettings")
+        .selectAll()
+        .orderBy("sortOrder")
+        .orderBy("provider")
+        .execute();
+    },
+
+    async reorder(providers: string[]) {
+      await inTransaction(db, async (tx) => {
+        for (const [i, provider] of providers.entries()) {
+          await tx
+            .insertInto("providerSettings")
+            .values({
+              provider,
+              sortOrder: i + 1,
+              isHidden: false,
+              isFavorite: false,
+              isHelperReviewable: false,
+            })
+            .onConflict((oc) => oc.column("provider").doUpdateSet({ sortOrder: i + 1 }))
+            .execute();
+        }
+      });
+    },
+
+    upsert(
+      provider: string,
+      updates: {
+        sortOrder?: number;
+        isHidden?: boolean;
+        isFavorite?: boolean;
+        helperReviewable?: boolean;
+      },
+    ) {
+      return db
+        .insertInto("providerSettings")
+        .values({
+          provider,
+          sortOrder: updates.sortOrder ?? 0,
+          isHidden: updates.isHidden ?? false,
+          isFavorite: updates.isFavorite ?? false,
+          isHelperReviewable: updates.helperReviewable ?? false,
+        })
+        .onConflict((oc) =>
+          oc.column("provider").doUpdateSet({
+            ...(updates.sortOrder === undefined ? {} : { sortOrder: updates.sortOrder }),
+            ...(updates.isHidden === undefined ? {} : { isHidden: updates.isHidden }),
+            ...(updates.isFavorite === undefined ? {} : { isFavorite: updates.isFavorite }),
+            ...(updates.helperReviewable === undefined
+              ? {}
+              : { isHelperReviewable: updates.helperReviewable }),
+          }),
+        )
+        .returningAll()
+        .executeTakeFirstOrThrow();
+    },
+
+    async remove(provider: string): Promise<void> {
+      await db.deleteFrom("providerSettings").where("provider", "=", provider).execute();
+    },
+
+    async favoriteProviders(): Promise<Set<string>> {
+      const rows = await db
+        .selectFrom("providerSettings")
+        .select("provider")
+        .where("isFavorite", "=", true)
+        .execute();
+      return new Set(rows.map((r) => r.provider));
+    },
+
+    async helperReviewableProviders(): Promise<Set<string>> {
+      const rows = await db
+        .selectFrom("providerSettings")
+        .select("provider")
+        .where("isHelperReviewable", "=", true)
+        .execute();
+      return new Set(rows.map((r) => r.provider));
+    },
+  };
+}

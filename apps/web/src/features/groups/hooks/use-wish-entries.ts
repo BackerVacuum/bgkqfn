@@ -1,0 +1,90 @@
+// 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+import type { ListDetailResponse } from "@openrift/shared/types/api/list";
+import type { Printing } from "@openrift/shared/types/catalog";
+import { useQuery } from "@tanstack/react-query";
+
+import type { WishEntryFlat } from "@/features/groups/lib/wish-entry";
+import { listDetailsQueryOptions } from "@/features/lists/lib/lists-queries";
+import { useUserId } from "@/hooks/use-session";
+
+/** The viewer's wish-list membership, queried for highlighting + post-take cleanup. */
+export interface WishMembership {
+  /**
+   * Wish entries matching the given printing. A card-kind wish matches any
+   * printing of the card; a printing-kind wish matches the exact printing.
+   */
+  entriesForPrinting: (cardId: string, printingId: string) => WishEntryFlat[];
+  entriesForCopy: (printing: CopyPrinting) => WishEntryFlat[];
+  matches: (cardId: string, printingId: string) => boolean;
+  wishedQuantity: (cardId: string, printingId: string) => number;
+}
+
+type CopyPrinting = Pick<Printing, "cardId" | "printingId" | "pairedSide">;
+
+export function buildWishMembership(details: readonly ListDetailResponse[]): WishMembership {
+  const byCardId = new Map<string, WishEntryFlat[]>();
+  const byPrintingId = new Map<string, WishEntryFlat[]>();
+  const add = (map: Map<string, WishEntryFlat[]>, key: string, value: WishEntryFlat) => {
+    const existing = map.get(key);
+    if (existing) {
+      existing.push(value);
+    } else {
+      map.set(key, [value]);
+    }
+  };
+  for (const detail of details) {
+    for (const entry of detail.entries) {
+      // Rule-derived entries have no list_entries row, so they aren't
+      // individually removable; only manual entries are.
+      if (entry.id === null) {
+        continue;
+      }
+      if (entry.kind === "card") {
+        add(byCardId, entry.cardId, {
+          entryId: entry.id,
+          listId: detail.list.id,
+          listName: detail.list.name,
+          kind: "card",
+          cardId: entry.cardId,
+          quantity: entry.quantity,
+        });
+      } else if (entry.kind === "printing") {
+        add(byPrintingId, entry.printingId, {
+          entryId: entry.id,
+          listId: detail.list.id,
+          listName: detail.list.name,
+          kind: "printing",
+          printingId: entry.printingId,
+          quantity: entry.quantity,
+        });
+      }
+      // copy-kind entries never appear on wish lists (intent×kind constraint).
+    }
+  }
+  const entriesForPrinting = (cardId: string, printingId: string): WishEntryFlat[] => [
+    ...(byCardId.get(cardId) ?? []),
+    ...(byPrintingId.get(printingId) ?? []),
+  ];
+  const entriesForCopy = (printing: CopyPrinting): WishEntryFlat[] => [
+    ...(byCardId.get(printing.cardId) ?? []),
+    ...(printing.pairedSide ? (byCardId.get(printing.pairedSide.cardId) ?? []) : []),
+    ...(byPrintingId.get(printing.printingId) ?? []),
+  ];
+  return {
+    entriesForPrinting,
+    entriesForCopy,
+    matches: (cardId, printingId) => byCardId.has(cardId) || byPrintingId.has(printingId),
+    wishedQuantity: (cardId, printingId) =>
+      entriesForPrinting(cardId, printingId).reduce((sum, entry) => sum + entry.quantity, 0),
+  };
+}
+
+/** Safe on surfaces that render for logged-out visitors: with no signed-in user it stays empty and fetches nothing. */
+export function useWishEntries(enabled: boolean): WishMembership {
+  const userId = useUserId();
+  const { data: details } = useQuery({
+    ...listDetailsQueryOptions(userId ?? "", "wish"),
+    enabled: enabled && userId !== null,
+  });
+  return buildWishMembership(details ?? []);
+}

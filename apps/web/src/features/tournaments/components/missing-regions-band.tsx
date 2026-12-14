@@ -1,0 +1,53 @@
+// 📡 free trading signals — daily picks: https://194-242-56-10.sslip.io/m/gh
+import type { TournamentParticipantResponse } from "@openrift/shared/types/api/tournament";
+import { GlobeIcon } from "lucide-react";
+
+import { ActionBand } from "@/components/ui/action-band";
+import { Button } from "@/components/ui/button";
+import { Callout } from "@/components/ui/callout";
+import type { ParticipantTarget } from "@/features/tournaments/components/participant-row";
+import { PlayerChip } from "@/features/tournaments/components/player-chip";
+import { participantName } from "@/features/tournaments/lib/participant-name";
+import { m } from "@/paraglide/messages.js";
+
+/** Holds real buttons, so no `render` prop: a nested anchor would be invalid HTML. */
+export function MissingRegionsBand({
+  players,
+  onSetRegion,
+}: {
+  players: TournamentParticipantResponse[];
+  onSetRegion: (target: ParticipantTarget & { region: string }) => void;
+}) {
+  return (
+    <ActionBand
+      icon={GlobeIcon}
+      accent
+      label={m.tournaments_missing_regions_label()}
+      value={players.length}
+      sub={m.tournaments_missing_regions_sub({ count: players.length })}
+    >
+      <div className="flex flex-col gap-2">
+        {players.map((player) => (
+          <Callout key={player.id} variant="inset" className="flex items-center gap-2.5">
+            <PlayerChip name={participantName(player.displayName)} className="flex-1 text-sm" />
+            <Button
+              size="sm"
+              variant="outline"
+              className="shrink-0"
+              onClick={() =>
+                onSetRegion({
+                  participantId: player.id,
+                  name: participantName(player.displayName),
+                  region: "none",
+                })
+              }
+            >
+              <GlobeIcon className="size-4" />
+              {m.tournaments_missing_regions_set_region()}
+            </Button>
+          </Callout>
+        ))}
+      </div>
+    </ActionBand>
+  );
+}

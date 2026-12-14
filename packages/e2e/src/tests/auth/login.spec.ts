@@ -1,0 +1,409 @@
+// 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+import { expect } from "@playwright/test";
+
+import { test } from "../../fixtures/test.js";
+import {
+  createVerifiedUser,
+  emailCodeTab,
+  loadDb,
+  passwordTab,
+  signUp,
+  waitForHydration,
+} from "../../helpers/auth-otp.js";
+import { fetchLatestOtp } from "../../helpers/otp.js";
+
+test.describe("login page", () => {
+  test.describe("password tab", () => {
+    test("renders the login form", async ({ page }) => {
+      await page.goto("/login");
+
+      await expect(page.getByRole("heading", { name: "Sign in", exact: true })).toBeVisible();
+      await expect(page.getByRole("textbox", { name: "Email", exact: true })).toBeVisible();
+      await expect(page.getByRole("textbox", { name: "Password", exact: true })).toBeVisible();
+      await expect(page.getByRole("button", { name: /^sign in$/iu })).toBeVisible();
+    });
+
+    test("shows error for invalid credentials", async ({ page }) => {
+      await page.goto("/login");
+      await waitForHydration(page);
+
+      await page.getByRole("textbox", { name: "Email", exact: true }).fill("nonexistent@test.com");
+      await page.getByRole("textbox", { name: "Password", exact: true }).fill("WrongPassword123!");
+      await page.getByRole("button", { name: /^sign in$/iu }).click();
+
+      await expect(page.getByText("Invalid email or password")).toBeVisible({ timeout: 10_000 });
+    });
+
+    test("logs in successfully with valid credentials", async ({ page, request }) => {
+      const sql = loadDb();
+      const email = `login-success-${Date.now()}@test.com`;
+      const password = "LoginTestPassword1!";
+      try {
+        await createVerifiedUser(request, sql, email, password);
+      } finally {
+        await sql.end();
+      }
+
+      await page.goto("/login");
+      await waitForHydration(page);
+
+      await page.getByRole("textbox", { name: "Email", exact: true }).fill(email);
+      await page.getByRole("textbox", { name: "Password", exact: true }).fill(password);
+      await page.getByRole("button", { name: /^sign in$/iu }).click();
+
+      await expect(page).not.toHaveURL(/\/login/u, { timeout: 15_000 });
+    });
+
+    test("shows client-side error for invalid email format", async ({ page }) => {
+      await page.goto("/login");
+      await waitForHydration(page);
+
+      await page.getByRole("textbox", { name: "Email", exact: true }).fill("not-an-email");
+      await page.getByRole("textbox", { name: "Password", exact: true }).fill("Whatever1!");
+      await page.getByRole("button", { name: /^sign in$/iu }).click();
+
+      await expect(page.getByText("Please enter a valid email address.")).toBeVisible();
+    });
+
+    test("shows client-side error for empty password", async ({ page }) => {
+      await page.goto("/login");
+      await waitForHydration(page);
+
+      await page.getByRole("textbox", { name: "Email", exact: true }).fill("someone@test.com");
+      await page.getByRole("button", { name: /^sign in$/iu }).click();
+
+      await expect(page.getByText("Password is required.")).toBeVisible();
+    });
+
+    test("offers a verification code for an unverified email and opens /verify-email", async ({
+      page,
+      request,
+    }) => {
+      const email = `unverified-${Date.now()}@test.com`;
+      const password = "LoginTestPassword1!";
+      await signUp(request, email, password);
+
+      await page.goto("/login");
+      await waitForHydration(page);
+
+      await page.getByRole("textbox", { name: "Email", exact: true }).fill(email);
+      await page.getByRole("textbox", { name: "Password", exact: true }).fill(password);
+      await page.getByRole("button", { name: /^sign in$/iu }).click();
+
+      await expect(page.getByText(/Please verify your email/iu)).toBeVisible({ timeout: 10_000 });
+
+      const resend = page.getByRole("button", { name: "Send a verification code" });
+      await expect(resend).toBeVisible();
+
+      const otpRequest = page.waitForRequest((req) =>
+        req.url().includes("/api/auth/email-otp/send-verification-otp"),
+      );
+      await resend.click();
+      await otpRequest;
+
+      await expect(page).toHaveURL(/\/verify-email/u, { timeout: 15_000 });
+    });
+
+    test("forgot password link includes the typed email", async ({ page }) => {
+      await page.goto("/login");
+      await waitForHydration(page);
+
+      const typed = `typed-${Date.now()}@test.com`;
+      await page.getByRole("textbox", { name: "Email", exact: true }).fill(typed);
+
+      await page.getByRole("link", { name: /forgot your password/iu }).click();
+      await expect(page).toHaveURL(/\/reset-password\?/u);
+      const url = new URL(page.url());
+      expect(url.searchParams.get("email")).toBe(typed);
+    });
+
+    test("signup link preserves typed email and the redirect param", async ({ page }) => {
+      await page.goto("/login?redirect=%2Fcollections");
+      await waitForHydration(page);
+
+      const typed = `typed-${Date.now()}@test.com`;
+      await page.getByRole("textbox", { name: "Email", exact: true }).fill(typed);
+
+      await page.getByRole("link", { name: /^sign up$/iu }).click();
+      await expect(page).toHaveURL(/\/signup\?/u);
+      const url = new URL(page.url());
+      expect(url.searchParams.get("email")).toBe(typed);
+      expect(url.searchParams.get("redirect")).toBe("/collections");
+    });
+
+    test("redirects to ?redirect= path after successful login", async ({ page, request }) => {
+      const sql = loadDb();
+      const email = `redirect-success-${Date.now()}@test.com`;
+      const password = "LoginTestPassword1!";
+      try {
+        await createVerifiedUser(request, sql, email, password);
+      } finally {
+        await sql.end();
+      }
+
+      await page.goto("/login?redirect=%2Fcollections");
+      await waitForHydration(page);
+
+      await page.getByRole("textbox", { name: "Email", exact: true }).fill(email);
+      await page.getByRole("textbox", { name: "Password", exact: true }).fill(password);
+      await page.getByRole("button", { name: /^sign in$/iu }).click();
+
+      await expect(page).toHaveURL(/\/collections/u, { timeout: 15_000 });
+    });
+
+    test("strips an unsafe redirect param and lands on /collections", async ({ page, request }) => {
+      const sql = loadDb();
+      const email = `redirect-unsafe-${Date.now()}@test.com`;
+      const password = "LoginTestPassword1!";
+      try {
+        await createVerifiedUser(request, sql, email, password);
+      } finally {
+        await sql.end();
+      }
+
+      await page.goto("/login?redirect=https%3A%2F%2Fevil.com");
+      await waitForHydration(page);
+
+      await page.getByRole("textbox", { name: "Email", exact: true }).fill(email);
+      await page.getByRole("textbox", { name: "Password", exact: true }).fill(password);
+      await page.getByRole("button", { name: /^sign in$/iu }).click();
+
+      await expect(page).toHaveURL(/\/collections/u, { timeout: 15_000 });
+    });
+
+    test("pre-fills email from ?email= param", async ({ page }) => {
+      const prefilled = "prefilled@test.com";
+      await page.goto(`/login?email=${encodeURIComponent(prefilled)}`);
+
+      await expect(page.getByRole("textbox", { name: "Email", exact: true })).toHaveValue(
+        prefilled,
+      );
+    });
+  });
+
+  test.describe("OTP tab", () => {
+    test.describe.configure({ mode: "serial" });
+
+    test("preserves the typed email when switching tabs", async ({ page }) => {
+      await page.goto("/login");
+      await waitForHydration(page);
+
+      const typed = `tab-switch-${Date.now()}@test.com`;
+      await passwordTab(page).getByRole("textbox", { name: "Email", exact: true }).fill(typed);
+
+      await page.getByRole("tab", { name: "Email code" }).click();
+      const otpEmail = emailCodeTab(page).getByRole("textbox", { name: "Email", exact: true });
+      await expect(otpEmail).toHaveValue(typed);
+
+      const updated = `tab-switch-2-${Date.now()}@test.com`;
+      await otpEmail.fill(updated);
+
+      await page.getByRole("tab", { name: "Password" }).click();
+      await expect(
+        passwordTab(page).getByRole("textbox", { name: "Email", exact: true }),
+      ).toHaveValue(updated);
+    });
+
+    test("send-code with invalid email shows inline error", async ({ page }) => {
+      await page.goto("/login");
+      await waitForHydration(page);
+
+      await page.getByRole("tab", { name: "Email code" }).click();
+      await emailCodeTab(page)
+        .getByRole("textbox", { name: "Email", exact: true })
+        .fill("not-an-email");
+      await page.getByRole("button", { name: /send code/iu }).click();
+
+      await expect(page.getByText("Please enter a valid email address.")).toBeVisible();
+    });
+
+    test("send-code with valid email advances to the 6-digit step", async ({ page, request }) => {
+      const sql = loadDb();
+      const email = `otp-step-${Date.now()}@test.com`;
+      try {
+        await createVerifiedUser(request, sql, email, "LoginTestPassword1!");
+      } finally {
+        await sql.end();
+      }
+
+      await page.goto("/login");
+      await waitForHydration(page);
+
+      await page.getByRole("tab", { name: "Email code" }).click();
+      await emailCodeTab(page).getByRole("textbox", { name: "Email", exact: true }).fill(email);
+      await page.getByRole("button", { name: /send code/iu }).click();
+
+      await expect(page.getByRole("button", { name: /verify/iu })).toBeVisible({ timeout: 10_000 });
+      await expect(page.getByRole("button", { name: "Use a different email" })).toBeVisible();
+    });
+
+    test("entering a wrong OTP shows 'Incorrect code' error", async ({ page, request }) => {
+      const sql = loadDb();
+      const email = `otp-wrong-${Date.now()}@test.com`;
+      try {
+        await createVerifiedUser(request, sql, email, "LoginTestPassword1!");
+      } finally {
+        await sql.end();
+      }
+
+      await page.goto("/login");
+      await waitForHydration(page);
+
+      await page.getByRole("tab", { name: "Email code" }).click();
+      await emailCodeTab(page).getByRole("textbox", { name: "Email", exact: true }).fill(email);
+      await page.getByRole("button", { name: /send code/iu }).click();
+      await expect(page.getByRole("button", { name: /verify/iu })).toBeVisible({ timeout: 10_000 });
+
+      await page.locator('input[autocomplete="one-time-code"]').fill("000000");
+      await page.getByRole("button", { name: /verify/iu }).click();
+
+      await expect(page.getByText("Incorrect code. Please try again.")).toBeVisible({
+        timeout: 10_000,
+      });
+    });
+
+    test("entering an expired OTP shows 'Code expired' error", async ({ page, request }) => {
+      const sql = loadDb();
+      const email = `otp-expired-${Date.now()}@test.com`;
+      let otp: string;
+      try {
+        await createVerifiedUser(request, sql, email, "LoginTestPassword1!");
+
+        await page.goto("/login");
+        await waitForHydration(page);
+
+        await page.getByRole("tab", { name: "Email code" }).click();
+        await emailCodeTab(page).getByRole("textbox", { name: "Email", exact: true }).fill(email);
+        await page.getByRole("button", { name: /send code/iu }).click();
+        await expect(page.getByRole("button", { name: /verify/iu })).toBeVisible({
+          timeout: 10_000,
+        });
+
+        otp = await fetchLatestOtp(sql, "sign-in", email);
+        await sql`
+          UPDATE verifications
+          SET expires_at = now() - interval '1 minute'
+          WHERE identifier LIKE ${`%${email}%`}
+        `;
+      } finally {
+        await sql.end();
+      }
+
+      await page.locator('input[autocomplete="one-time-code"]').fill(otp);
+      await page.getByRole("button", { name: /verify/iu }).click();
+
+      await expect(page.getByText("Code expired. Please request a new one.")).toBeVisible({
+        timeout: 10_000,
+      });
+    });
+
+    test("signs in successfully with a valid OTP", async ({ page, request }) => {
+      const sql = loadDb();
+      const email = `otp-success-${Date.now()}@test.com`;
+      let otp: string;
+      try {
+        await createVerifiedUser(request, sql, email, "LoginTestPassword1!");
+
+        await page.goto("/login?redirect=%2Fcollections");
+        await waitForHydration(page);
+
+        await page.getByRole("tab", { name: "Email code" }).click();
+        await emailCodeTab(page).getByRole("textbox", { name: "Email", exact: true }).fill(email);
+        await page.getByRole("button", { name: /send code/iu }).click();
+        await expect(page.getByRole("button", { name: /verify/iu })).toBeVisible({
+          timeout: 10_000,
+        });
+
+        otp = await fetchLatestOtp(sql, "sign-in", email);
+      } finally {
+        await sql.end();
+      }
+
+      await page.locator('input[autocomplete="one-time-code"]').fill(otp);
+      await page.getByRole("button", { name: /verify/iu }).click();
+
+      await expect(page).toHaveURL(/\/collections/u, { timeout: 15_000 });
+    });
+
+    test("'Use a different email' resets to the email step and clears the OTP", async ({
+      page,
+      request,
+    }) => {
+      const sql = loadDb();
+      const email = `otp-reset-${Date.now()}@test.com`;
+      try {
+        await createVerifiedUser(request, sql, email, "LoginTestPassword1!");
+      } finally {
+        await sql.end();
+      }
+
+      await page.goto("/login");
+      await waitForHydration(page);
+
+      await page.getByRole("tab", { name: "Email code" }).click();
+      await emailCodeTab(page).getByRole("textbox", { name: "Email", exact: true }).fill(email);
+      await page.getByRole("button", { name: /send code/iu }).click();
+      await expect(page.getByRole("button", { name: /verify/iu })).toBeVisible({ timeout: 10_000 });
+
+      await page.locator('input[autocomplete="one-time-code"]').fill("123");
+
+      await page.getByRole("button", { name: "Use a different email" }).click();
+
+      await expect(
+        emailCodeTab(page).getByRole("textbox", { name: "Email", exact: true }),
+      ).toBeVisible();
+      await expect(
+        emailCodeTab(page).getByRole("textbox", { name: "Email", exact: true }),
+      ).toHaveValue(email);
+      await expect(page.getByRole("button", { name: /send code/iu })).toBeVisible();
+
+      await page.getByRole("button", { name: /send code/iu }).click();
+      await expect(page.getByRole("button", { name: /verify/iu })).toBeVisible({ timeout: 10_000 });
+      await expect(page.locator('input[autocomplete="one-time-code"]')).toHaveValue("");
+    });
+  });
+
+  test.describe("route & head", () => {
+    test("includes a noindex robots meta tag", async ({ page }) => {
+      await page.goto("/login");
+
+      await expect(page.locator('meta[name="robots"]')).toHaveAttribute("content", /noindex/u, {
+        timeout: 10_000,
+      });
+    });
+
+    test("sends a signed-in visitor to the collections", async ({ authenticatedPage }) => {
+      await authenticatedPage.goto("/login");
+
+      await expect(authenticatedPage).toHaveURL(/\/collections(?:[/?#]|$)/u, { timeout: 15_000 });
+      await expect(
+        authenticatedPage.getByRole("heading", { name: "Sign in", exact: true }),
+      ).toBeHidden();
+    });
+
+    test("sends a signed-in visitor on to the requested page", async ({ authenticatedPage }) => {
+      await authenticatedPage.goto(`/login?redirect=${encodeURIComponent("/decks")}`);
+
+      await expect(authenticatedPage).toHaveURL(/\/decks(?:[/?#]|$)/u, { timeout: 15_000 });
+    });
+  });
+
+  test.describe("a11y", () => {
+    test("password tab order: email, password, forgot link, login", async ({ page }) => {
+      await page.goto("/login");
+      await waitForHydration(page);
+
+      await page.getByRole("textbox", { name: "Email", exact: true }).focus();
+      await expect(page.getByRole("textbox", { name: "Email", exact: true })).toBeFocused();
+
+      await page.keyboard.press("Tab");
+      await expect(page.getByRole("textbox", { name: "Password", exact: true })).toBeFocused();
+
+      await page.keyboard.press("Tab");
+      await expect(page.getByRole("link", { name: /forgot your password/iu })).toBeFocused();
+
+      await page.keyboard.press("Tab");
+      await expect(page.getByRole("button", { name: /^sign in$/iu })).toBeFocused();
+    });
+  });
+});

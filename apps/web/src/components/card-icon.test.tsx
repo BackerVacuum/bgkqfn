@@ -1,0 +1,54 @@
+// 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+import { render, screen } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+
+import { CardIcon } from "./card-icon";
+
+describe("CardIcon", () => {
+  it("renders an SVG as a masked span", () => {
+    render(<CardIcon src="/icons/fire.svg" />);
+    const el = document.querySelector("span");
+    expect(el).toBeInTheDocument();
+    expect(el).toHaveStyle({ maskImage: "url(/icons/fire.svg)" });
+  });
+
+  it("renders a non-SVG as an img element", () => {
+    render(<CardIcon src="/icons/fire.png" />);
+    const img = screen.getByRole("presentation");
+    expect(img).toBeInTheDocument();
+    expect(img).toHaveAttribute("src", "/icons/fire.png");
+  });
+
+  it("applies custom className to SVG variant", () => {
+    render(<CardIcon src="/icons/fire.svg" className="size-6" />);
+    const el = document.querySelector("span");
+    expect(el).toHaveClass("size-6");
+  });
+
+  it("applies custom className to img variant", () => {
+    render(<CardIcon src="/icons/fire.png" className="size-6" />);
+    const img = screen.getByRole("presentation");
+    expect(img).toHaveClass("size-6");
+  });
+
+  it("hides a decorative SVG from screen readers", () => {
+    render(<CardIcon src="/icons/fire.svg" />);
+    expect(document.querySelector("span")).toHaveAttribute("aria-hidden", "true");
+  });
+
+  it("names an SVG icon when given alt", () => {
+    render(<CardIcon src="/icons/fire.svg" alt="Fury" />);
+    expect(screen.getByRole("img", { name: "Fury" })).toBeInTheDocument();
+  });
+
+  it("names an image icon when given alt", () => {
+    render(<CardIcon src="/icons/fire.png" alt="Fury" />);
+    expect(screen.getByAltText("Fury")).toBeInTheDocument();
+  });
+
+  it("uses default size when no className is provided", () => {
+    render(<CardIcon src="/icons/fire.svg" />);
+    const el = document.querySelector("span");
+    expect(el).toHaveClass("size-3.5");
+  });
+});

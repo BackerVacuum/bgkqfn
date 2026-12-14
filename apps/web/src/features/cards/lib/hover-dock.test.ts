@@ -1,0 +1,38 @@
+// 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+import { describe, expect, it } from "vitest";
+
+import { pickDockSide } from "./hover-dock";
+
+// A 1200px viewport: midline at 600, deadband edges at 552 and 648.
+const WIDTH = 1200;
+
+describe("pickDockSide", () => {
+  it("docks opposite the cursor on the first hover", () => {
+    expect(pickDockSide(100, null, WIDTH)).toBe("right");
+    expect(pickDockSide(1100, null, WIDTH)).toBe("left");
+  });
+
+  it("switches sides once the cursor is clearly past the midline", () => {
+    expect(pickDockSide(200, "left", WIDTH)).toBe("right");
+    expect(pickDockSide(1000, "right", WIDTH)).toBe("left");
+  });
+
+  it("keeps the previous side inside the deadband", () => {
+    expect(pickDockSide(610, "left", WIDTH)).toBe("left");
+    expect(pickDockSide(610, "right", WIDTH)).toBe("right");
+    expect(pickDockSide(590, "left", WIDTH)).toBe("left");
+    expect(pickDockSide(590, "right", WIDTH)).toBe("right");
+  });
+
+  it("holds the side right up to the deadband edge, then flips", () => {
+    expect(pickDockSide(552, "left", WIDTH)).toBe("left");
+    expect(pickDockSide(551, "left", WIDTH)).toBe("right");
+    expect(pickDockSide(648, "right", WIDTH)).toBe("right");
+    expect(pickDockSide(649, "right", WIDTH)).toBe("left");
+  });
+
+  it("scales the midline with the viewport", () => {
+    expect(pickDockSide(400, null, 600)).toBe("left");
+    expect(pickDockSide(400, null, 1600)).toBe("right");
+  });
+});

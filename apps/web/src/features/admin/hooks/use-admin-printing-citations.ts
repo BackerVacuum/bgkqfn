@@ -1,0 +1,119 @@
+// 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+import { adminPrintingCitationsContract } from "@openrift/shared/contracts/admin/printing-citations";
+import { MINUTE_MS } from "@openrift/shared/format-date";
+import type { AdminPrintingCitation } from "@openrift/shared/types/api/admin";
+import { useQuery } from "@tanstack/react-query";
+import { createServerFn } from "@tanstack/react-start";
+
+import { adminKeys } from "@/features/admin/lib/admin-query-keys";
+import { catalogKeys, promosKeys, setsKeys } from "@/features/cards/lib/cards-query-keys";
+import { useMutationWithInvalidation } from "@/hooks/use-mutation-with-invalidation";
+import { withCookies } from "@/lib/server-fns/middleware";
+import type { ContractInput } from "@/lib/server-fns/orpc-client";
+import { apiOrpcClient } from "@/lib/server-fns/orpc-client";
+
+// A citation is part of the catalog response, so every write must also
+// invalidate the public catalog reads, not just the admin list.
+const PUBLIC_CATALOG_KEYS = [catalogKeys.all, promosKeys.all, setsKeys.all] as const;
+
+const fetchPrintingCitations = createServerFn({ method: "GET" })
+  .validator((input: { printingId: string }) => input)
+  .middleware([withCookies])
+  .handler(({ context, data }): Promise<{ citations: AdminPrintingCitation[] }> =>
+    apiOrpcClient(adminPrintingCitationsContract, context.cookie).list({
+      printingId: data.printingId,
+    }),
+  );
+
+/** Plain, not suspense: the editor mounts inside an expanded printing card, with no loader to warm it. */
+export function useAdminPrintingCitations(printingId: string) {
+  return useQuery({
+    queryKey: adminKeys.printingCitations(printingId),
+    queryFn: () => fetchPrintingCitations({ data: { printingId } }),
+    staleTime: 5 * MINUTE_MS,
+  });
+}
+
+const fetchCardPrintingCitations = createServerFn({ method: "GET" })
+  .validator((input: { cardId: string }) => input)
+  .middleware([withCookies])
+  .handler(({ context, data }): Promise<{ byPrinting: Record<string, AdminPrintingCitation[]> }> =>
+    apiOrpcClient(adminPrintingCitationsContract, context.cookie).listForCard({
+      cardId: data.cardId,
+    }),
+  );
+
+export function useAdminCardPrintingCitations(cardId: string | undefined) {
+  return useQuery({
+    queryKey: adminKeys.cardPrintingCitations.byCard(cardId ?? ""),
+    queryFn: () => fetchCardPrintingCitations({ data: { cardId: cardId ?? "" } }),
+    enabled: cardId !== undefined,
+    staleTime: 5 * MINUTE_MS,
+  });
+}
+
+type CreatePrintingCitationInput = ContractInput<typeof adminPrintingCitationsContract, "create">;
+
+const createPrintingCitationFn = createServerFn({ method: "POST" })
+  .validator((input: CreatePrintingCitationInput) => input)
+  .middleware([withCookies])
+  .handler(({ context, data }): Promise<AdminPrintingCitation> =>
+    apiOrpcClient(adminPrintingCitationsContract, context.cookie).create({
+      printingId: data.printingId,
+      label: data.label,
+      sourceUrl: data.sourceUrl,
+    }),
+  );
+
+export function useCreatePrintingCitation() {
+  return useMutationWithInvalidation<AdminPrintingCitation, CreatePrintingCitationInput>({
+    mutationFn: (vars, signal) => createPrintingCitationFn({ data: vars, signal }),
+    invalidates: (vars) => [
+      adminKeys.printingCitations(vars.printingId),
+      adminKeys.cardPrintingCitations.all,
+      ...PUBLIC_CATALOG_KEYS,
+    ],
+  });
+}
+
+type UpdatePrintingCitationInput = ContractInput<typeof adminPrintingCitationsContract, "update">;
+
+const updatePrintingCitationFn = createServerFn({ method: "POST" })
+  .validator((input: UpdatePrintingCitationInput) => input)
+  .middleware([withCookies])
+  .handler(async ({ context, data }) => {
+    await apiOrpcClient(adminPrintingCitationsContract, context.cookie).update(data);
+  });
+
+export function useUpdatePrintingCitation() {
+  return useMutationWithInvalidation<void, UpdatePrintingCitationInput>({
+    mutationFn: (vars, signal) => updatePrintingCitationFn({ data: vars, signal }),
+    invalidates: (vars) => [
+      adminKeys.printingCitations(vars.printingId),
+      adminKeys.cardPrintingCitations.all,
+      ...PUBLIC_CATALOG_KEYS,
+    ],
+  });
+}
+
+const deletePrintingCitationFn = createServerFn({ method: "POST" })
+  .validator((input: { printingId: string; citationId: string }) => input)
+  .middleware([withCookies])
+  .handler(async ({ context, data }) => {
+    await apiOrpcClient(adminPrintingCitationsContract, context.cookie).remove({
+      printingId: data.printingId,
+      citationId: data.citationId,
+    });
+  });
+
+export function useDeletePrintingCitation() {
+  return useMutationWithInvalidation({
+    mutationFn: (vars: { printingId: string; citationId: string }, signal) =>
+      deletePrintingCitationFn({ data: vars, signal }),
+    invalidates: (vars) => [
+      adminKeys.printingCitations(vars.printingId),
+      adminKeys.cardPrintingCitations.all,
+      ...PUBLIC_CATALOG_KEYS,
+    ],
+  });
+}

@@ -1,0 +1,18 @@
+import {
+  COMPARABLE_CARD_FIELDS,
+  COMPARABLE_PRINTING_FIELDS,
+} from "@openrift/shared/catalog-field-compare";
+import { describe, expect, it } from "vitest";
+
+import { CARD_FIELD_LABELS, PRINTING_FIELD_LABELS } from "./catalog-field-labels";
+
+describe("labels", () => {
+  it("labels every comparable field", () => {
+    for (const field of COMPARABLE_CARD_FIELDS) {
+      expect(CARD_FIELD_LABELS[field]).toBeTruthy();
+    }
+    for (const field of COMPARABLE_PRINTING_FIELDS) {
+      expect(PRINTING_FIELD_LABELS[field]).toBeTruthy();
+    }
+  });
+});

@@ -1,0 +1,20 @@
+// 📡 free trading signals — daily picks: https://194-242-56-10.sslip.io/m/gh
+import { describe, expect, it } from "vitest";
+
+import { catalogKeys, priceHistoryKeys } from "./cards-query-keys";
+
+describe("catalogKeys", () => {
+  it("all", () => {
+    expect(catalogKeys.all).toEqual(["catalog"]);
+  });
+
+  it("tail nests under all, keyed by version and languages", () => {
+    expect(catalogKeys.tail("v1", ["EN", "FR"])).toEqual(["catalog", "tail", "v1", "EN,FR"]);
+  });
+});
+
+describe("priceHistoryKeys", () => {
+  it("byPrinting returns tuple with printingId and range", () => {
+    expect(priceHistoryKeys.byPrinting("p1", "30d")).toEqual(["priceHistory", "p1", "30d"]);
+  });
+});

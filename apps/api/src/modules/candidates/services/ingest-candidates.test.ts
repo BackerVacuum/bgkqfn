@@ -1,0 +1,1710 @@
+// 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+import { describe, expect, it, vi, beforeEach } from "vitest";
+
+import type { Repos, Transact } from "../../../deps.js";
+import { ingestCandidates } from "./ingest-candidates.js";
+
+function mockTransact(trxRepos: Repos): Transact {
+  return (fn) => fn(trxRepos) as any;
+}
+
+function createMockIngestRepo(overrides: Record<string, unknown> = {}) {
+  return {
+    allCandidateCardsForProvider: vi.fn().mockResolvedValue([]),
+    allCardNorms: vi.fn().mockResolvedValue([]),
+    allCardNameAliases: vi.fn().mockResolvedValue([]),
+    allPrintingKeys: vi.fn().mockResolvedValue([]),
+    candidatePrintingsByCandidateCardIds: vi.fn().mockResolvedValue([]),
+    ignoredCandidateCards: vi.fn().mockResolvedValue([]),
+    ignoredCandidatePrintings: vi.fn().mockResolvedValue([]),
+    allPrintingLinkOverrides: vi.fn().mockResolvedValue([]),
+    insertCandidateCard: vi.fn().mockResolvedValue("new-cc-id"),
+    updateCandidateCard: vi.fn().mockResolvedValue(undefined),
+    insertCandidatePrinting: vi.fn().mockResolvedValue("new-cp-id"),
+    movePrintingLinkPin: vi.fn().mockResolvedValue(undefined),
+    updateCandidatePrinting: vi.fn().mockResolvedValue(undefined),
+    deleteCandidateCards: vi.fn().mockResolvedValue(undefined),
+    deleteCandidatePrintings: vi.fn().mockResolvedValue(undefined),
+    ...overrides,
+  };
+}
+
+function createMockRepos(ingestOverrides: Record<string, unknown> = {}): Repos {
+  return {
+    ingest: createMockIngestRepo(ingestOverrides),
+  } as unknown as Repos;
+}
+
+function makeCard(overrides: Record<string, unknown> = {}) {
+  return {
+    name: "Fireball",
+    types: ["spell"],
+    super_types: [],
+    domains: ["fury"],
+    might: 3,
+    energy: 2,
+    power: null,
+    might_bonus: null,
+    rules_text: "Deal damage",
+    effect_text: null,
+    tags: [],
+    short_code: "OGN-001",
+    external_id: "ext-card-1",
+    extra_data: null,
+    printings: [],
+    ...overrides,
+  };
+}
+
+function makePrinting(overrides: Record<string, unknown> = {}) {
+  return {
+    short_code: "OGN-001",
+    set_id: "origin",
+    set_name: "Origin Set",
+    rarity: "common",
+    art_variant: "normal",
+    is_signed: false,
+    marker_slugs: [],
+    distribution_channel_slugs: [],
+    finish: "normal",
+    size: null,
+    artist: "Jane Doe",
+    public_code: "001",
+    printed_rules_text: null,
+    printed_effect_text: null,
+    image_url: null,
+    flavor_text: null,
+    external_id: "ext-print-1",
+    extra_data: null,
+    ...overrides,
+  };
+}
+
+describe("ingestCandidates", () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+  });
+
+  it("inserts a new candidate card", async () => {
+    const repos = createMockRepos();
+    const transact = mockTransact(repos);
+    const card = makeCard();
+    const result = await ingestCandidates(transact, "gallery", [card]);
+
+    expect(result.newCards).toBe(1);
+    expect(result.newCardDetails).toHaveLength(1);
+    expect(result.newCardDetails[0]).toEqual({ name: "Fireball", shortCode: "OGN-001" });
+    expect((repos.ingest as any).insertCandidateCard).toHaveBeenCalledTimes(1);
+  });
+
+  it("inserts new card with short_code and extra_data", async () => {
+    const repos = createMockRepos();
+    const transact = mockTransact(repos);
+    const card = makeCard({
+      short_code: "SC-001",
+      extra_data: { key: "value" },
+    });
+    const result = await ingestCandidates(transact, "gallery", [card]);
+
+    expect(result.newCards).toBe(1);
+    const insertCall = (repos.ingest as any).insertCandidateCard.mock.calls[0][0];
+    expect(insertCall.shortCode).toBe("SC-001");
+    expect(insertCall.extraData).toEqual({ key: "value" });
+  });
+
+  it("sets shortCode to null when short_code is null on insert", async () => {
+    const repos = createMockRepos();
+    const transact = mockTransact(repos);
+    const card = makeCard({ short_code: null });
+    const result = await ingestCandidates(transact, "gallery", [card]);
+
+    expect(result.newCards).toBe(1);
+    const insertCall = (repos.ingest as any).insertCandidateCard.mock.calls[0][0];
+    expect(insertCall.shortCode).toBeNull();
+  });
+
+  it("sets shortCode to null when short_code is undefined", async () => {
+    const repos = createMockRepos();
+    const transact = mockTransact(repos);
+    const card = makeCard();
+    delete (card as any).short_code;
+    const result = await ingestCandidates(transact, "gallery", [card]);
+
+    expect(result.newCards).toBe(1);
+    const insertCall = (repos.ingest as any).insertCandidateCard.mock.calls[0][0];
+    expect(insertCall.shortCode).toBeNull();
+  });
+
+  it("updates existing candidate card when fields change", async () => {
+    const repos = createMockRepos({
+      allCandidateCardsForProvider: vi.fn().mockResolvedValue([
+        {
+          id: "cc-1",
+          externalId: "ext-card-1",
+          name: "Old Name",
+          types: ["spell"],
+          superTypes: [],
+          domains: ["fury"],
+          might: 3,
+          energy: 2,
+          power: null,
+          mightBonus: null,
+          rulesText: "Deal damage",
+          effectText: null,
+          tags: [],
+          shortCode: "OGN-001",
+          extraData: null,
+        },
+      ]),
+    });
+    const transact = mockTransact(repos);
+    const card = makeCard({ name: "Fireball Updated" });
+    const result = await ingestCandidates(transact, "gallery", [card]);
+
+    expect(result.updates).toBe(1);
+    expect(result.updatedCards).toHaveLength(1);
+    expect(result.updatedCards[0]!.name).toBe("Fireball Updated");
+    expect((repos.ingest as any).updateCandidateCard).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports unchanged when card data matches", async () => {
+    const repos = createMockRepos({
+      allCandidateCardsForProvider: vi.fn().mockResolvedValue([
+        {
+          id: "cc-1",
+          externalId: "ext-card-1",
+          name: "Fireball",
+          types: ["spell"],
+          superTypes: [],
+          domains: ["fury"],
+          might: 3,
+          energy: 2,
+          power: null,
+          mightBonus: null,
+          rulesText: "Deal damage",
+          effectText: null,
+          tags: [],
+          shortCode: "OGN-001",
+          extraData: null,
+        },
+      ]),
+    });
+    const transact = mockTransact(repos);
+    const card = makeCard();
+    const result = await ingestCandidates(transact, "gallery", [card]);
+
+    expect(result.unchanged).toBe(1);
+    expect(result.updates).toBe(0);
+  });
+
+  it("resets checkedAt to null on card update", async () => {
+    const repos = createMockRepos({
+      allCandidateCardsForProvider: vi.fn().mockResolvedValue([
+        {
+          id: "cc-1",
+          externalId: "ext-card-1",
+          name: "Old",
+          types: ["spell"],
+          superTypes: [],
+          domains: ["fury"],
+          might: 3,
+          energy: 2,
+          power: null,
+          mightBonus: null,
+          rulesText: "Deal damage",
+          effectText: null,
+          tags: [],
+          shortCode: "OGN-001",
+          extraData: null,
+        },
+      ]),
+    });
+    const transact = mockTransact(repos);
+    const card = makeCard({ name: "New" });
+    await ingestCandidates(transact, "gallery", [card]);
+
+    const updateCall = (repos.ingest as any).updateCandidateCard.mock.calls[0][1];
+    expect(updateCall.checkedAt).toBeNull();
+    expect(updateCall.uploadedAt).toBeInstanceOf(Date);
+  });
+
+  it("skips ignored candidate cards", async () => {
+    const repos = createMockRepos({
+      ignoredCandidateCards: vi.fn().mockResolvedValue([{ externalId: "ext-card-1" }]),
+    });
+    const transact = mockTransact(repos);
+    const card = makeCard();
+    const result = await ingestCandidates(transact, "gallery", [card]);
+
+    expect(result.newCards).toBe(0);
+    expect(result.unchanged).toBe(0);
+  });
+
+  it("inserts a new candidate printing", async () => {
+    const repos = createMockRepos();
+    const transact = mockTransact(repos);
+    const card = makeCard({ printings: [makePrinting()] });
+    const result = await ingestCandidates(transact, "gallery", [card]);
+
+    expect(result.newPrintings).toBe(1);
+    expect(result.newPrintingDetails).toHaveLength(1);
+    expect(result.newPrintingDetails[0]!.shortCode).toBe("OGN-001");
+    expect((repos.ingest as any).insertCandidatePrinting).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    {
+      name: "when card and printing match by composite key",
+      normName: "fireball",
+      keyShortCode: "OGN-001",
+      keyFinish: "normal",
+      card: { printings: [makePrinting({ rarity: "common", finish: "normal" })] },
+    },
+    {
+      name: "when the source omits rarity",
+      normName: "fireball",
+      keyShortCode: "OGN-001",
+      keyFinish: "normal",
+      card: { printings: [makePrinting({ rarity: null, finish: "normal" })] },
+    },
+    {
+      name: "case-insensitively on short code",
+      normName: "fireball",
+      keyShortCode: "VEN-SP3",
+      keyFinish: "foil",
+      card: {
+        printings: [makePrinting({ short_code: "VEN-sp3", rarity: "epic", finish: "foil" })],
+      },
+    },
+    {
+      name: "for a card whose name is written in a non-Latin script",
+      normName: "影流之主",
+      keyShortCode: "OGN-001",
+      keyFinish: "normal",
+      card: {
+        name: "影流之主",
+        printings: [makePrinting({ rarity: "common", finish: "normal" })],
+      },
+    },
+  ])("resolves printingId $name", async ({ normName, keyShortCode, keyFinish, card }) => {
+    const repos = createMockRepos({
+      allCardNorms: vi.fn().mockResolvedValue([{ normName, id: "card-uuid" }]),
+      allPrintingKeys: vi.fn().mockResolvedValue([
+        {
+          cardId: "card-uuid",
+          shortCode: keyShortCode,
+          finish: keyFinish,
+          markerSlugs: [],
+          id: "printing-uuid",
+          language: "EN",
+        },
+      ]),
+    });
+    const transact = mockTransact(repos);
+    const result = await ingestCandidates(transact, "gallery", [makeCard(card)]);
+
+    expect(result.newPrintings).toBe(1);
+    const insertCall = (repos.ingest as any).insertCandidatePrinting.mock.calls[0][0];
+    expect(insertCall.printingId).toBe("printing-uuid");
+  });
+
+  it("reports a card whose name normalizes to nothing as a row error and keeps the rest", async () => {
+    const repos = createMockRepos({
+      allCardNorms: vi.fn().mockResolvedValue([{ normName: "", id: "unrelated-card-uuid" }]),
+      allPrintingKeys: vi.fn().mockResolvedValue([
+        {
+          cardId: "card-uuid",
+          shortCode: "OGN-001",
+          finish: "normal",
+          markerSlugs: [],
+          id: "printing-uuid",
+          language: "EN",
+        },
+      ]),
+    });
+    const transact = mockTransact(repos);
+    const card = makeCard({
+      name: "!?!",
+      printings: [makePrinting({ rarity: "common", finish: "normal" })],
+    });
+    const result = await ingestCandidates(transact, "gallery", [
+      card,
+      makeCard({ external_id: "ext-2", printings: [] }),
+    ]);
+
+    expect(result.errors).toEqual(['Card "!?!": name: needs at least one letter or digit']);
+    expect(result.newCards).toBe(1);
+    expect((repos.ingest as any).insertCandidatePrinting).not.toHaveBeenCalled();
+  });
+
+  it("resolves card via alias when direct normName does not match", async () => {
+    const repos = createMockRepos({
+      allCardNameAliases: vi
+        .fn()
+        .mockResolvedValue([{ normName: "fireball", cardId: "card-uuid" }]),
+      allPrintingKeys: vi.fn().mockResolvedValue([
+        {
+          cardId: "card-uuid",
+          shortCode: "OGN-001",
+          finish: "normal",
+          markerSlugs: [],
+          id: "printing-uuid",
+          language: "EN",
+        },
+      ]),
+    });
+    const transact = mockTransact(repos);
+    const card = makeCard({
+      printings: [makePrinting({ rarity: "common", finish: "normal" })],
+    });
+    await ingestCandidates(transact, "gallery", [card]);
+
+    const insertCall = (repos.ingest as any).insertCandidatePrinting.mock.calls[0][0];
+    expect(insertCall.printingId).toBe("printing-uuid");
+  });
+
+  it.each([
+    { name: "passes marker_slugs through to", markerSlugs: ["promo"] },
+    { name: "leaves marker_slugs empty on", markerSlugs: [] },
+  ])("$name the candidate printing insert", async ({ markerSlugs }) => {
+    const repos = createMockRepos();
+    const transact = mockTransact(repos);
+    const card = makeCard({
+      printings: [makePrinting({ marker_slugs: markerSlugs })],
+    });
+    await ingestCandidates(transact, "gallery", [card]);
+
+    const insertCall = (repos.ingest as any).insertCandidatePrinting.mock.calls[0][0];
+    expect(insertCall.markerSlugs).toEqual(markerSlugs);
+  });
+
+  it("sets printingId to null when card not matched", async () => {
+    const repos = createMockRepos();
+    const transact = mockTransact(repos);
+    const card = makeCard({
+      printings: [makePrinting({ rarity: "common", finish: "normal" })],
+    });
+    const result = await ingestCandidates(transact, "gallery", [card]);
+
+    expect(result.newPrintings).toBe(1);
+    const insertCall = (repos.ingest as any).insertCandidatePrinting.mock.calls[0][0];
+    expect(insertCall.printingId).toBeNull();
+  });
+
+  it("records validation error for invalid printing and continues", async () => {
+    const repos = createMockRepos();
+    const transact = mockTransact(repos);
+    const card = makeCard({
+      printings: [
+        makePrinting({ short_code: "" }),
+        makePrinting({ short_code: "VALID-001", external_id: "ext-print-2" }),
+      ],
+    });
+    const result = await ingestCandidates(transact, "gallery", [card]);
+
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0]).toContain("short_code:");
+    expect(result.newPrintings).toBe(1);
+  });
+
+  it("skips all-finish ignored candidate printings", async () => {
+    const repos = createMockRepos({
+      ignoredCandidatePrintings: vi
+        .fn()
+        .mockResolvedValue([{ externalId: "ext-print-1", finish: null }]),
+    });
+    const transact = mockTransact(repos);
+    const card = makeCard({ printings: [makePrinting()] });
+    const result = await ingestCandidates(transact, "gallery", [card]);
+
+    expect(result.newPrintings).toBe(0);
+  });
+
+  it("skips finish-specific ignored candidate printings", async () => {
+    const repos = createMockRepos({
+      ignoredCandidatePrintings: vi
+        .fn()
+        .mockResolvedValue([{ externalId: "ext-print-1", finish: "normal" }]),
+    });
+    const transact = mockTransact(repos);
+    const card = makeCard({ printings: [makePrinting({ finish: "normal" })] });
+    const result = await ingestCandidates(transact, "gallery", [card]);
+
+    expect(result.newPrintings).toBe(0);
+  });
+
+  it("does not skip printing when finish-specific ignore does not match", async () => {
+    const repos = createMockRepos({
+      ignoredCandidatePrintings: vi
+        .fn()
+        .mockResolvedValue([{ externalId: "ext-print-1", finish: "foil" }]),
+    });
+    const transact = mockTransact(repos);
+    const card = makeCard({ printings: [makePrinting({ finish: "normal" })] });
+    const result = await ingestCandidates(transact, "gallery", [card]);
+
+    expect(result.newPrintings).toBe(1);
+  });
+
+  it("updates existing candidate printing when fields change", async () => {
+    const repos = createMockRepos({
+      allCandidateCardsForProvider: vi.fn().mockResolvedValue([
+        {
+          id: "cc-1",
+          externalId: "ext-card-1",
+          name: "Fireball",
+          types: ["spell"],
+          superTypes: [],
+          domains: ["fury"],
+          might: 3,
+          energy: 2,
+          power: null,
+          mightBonus: null,
+          rulesText: "Deal damage",
+          effectText: null,
+          tags: [],
+          shortCode: "OGN-001",
+          extraData: null,
+        },
+      ]),
+      candidatePrintingsByCandidateCardIds: vi.fn().mockResolvedValue([
+        {
+          id: "cp-1",
+          candidateCardId: "cc-1",
+          externalId: "ext-print-1",
+          shortCode: "OGN-001",
+          setId: "origin",
+          setName: "Origin Set",
+          rarity: "common",
+          artVariant: "normal",
+          isSigned: false,
+          markerSlugs: [],
+          distributionChannelSlugs: [],
+          finish: "normal",
+          size: null,
+          artist: "Old Artist",
+          publicCode: "001",
+          printedRulesText: null,
+          printedEffectText: null,
+          imageUrl: null,
+          flavorText: null,
+          extraData: null,
+          printingId: null,
+        },
+      ]),
+    });
+    const transact = mockTransact(repos);
+    const card = makeCard({
+      printings: [makePrinting({ artist: "New Artist" })],
+    });
+    const result = await ingestCandidates(transact, "gallery", [card]);
+
+    expect(result.printingUpdates).toBe(1);
+    expect(result.updatedPrintings).toHaveLength(1);
+    expect(result.updatedPrintings[0]!.shortCode).toBe("OGN-001");
+    expect((repos.ingest as any).updateCandidatePrinting).toHaveBeenCalledTimes(1);
+    expect(
+      (repos.ingest as any).updateCandidatePrinting.mock.calls[0][1].uploadedAt,
+    ).toBeInstanceOf(Date);
+  });
+
+  it("reports printingsUnchanged for existing printing with no changes", async () => {
+    const repos = createMockRepos({
+      allCandidateCardsForProvider: vi.fn().mockResolvedValue([
+        {
+          id: "cc-1",
+          externalId: "ext-card-1",
+          name: "Fireball",
+          types: ["spell"],
+          superTypes: [],
+          domains: ["fury"],
+          might: 3,
+          energy: 2,
+          power: null,
+          mightBonus: null,
+          rulesText: "Deal damage",
+          effectText: null,
+          tags: [],
+          shortCode: "OGN-001",
+          extraData: null,
+        },
+      ]),
+      candidatePrintingsByCandidateCardIds: vi.fn().mockResolvedValue([
+        {
+          id: "cp-1",
+          candidateCardId: "cc-1",
+          externalId: "ext-print-1",
+          shortCode: "OGN-001",
+          setId: "origin",
+          setName: "Origin Set",
+          rarity: "common",
+          artVariant: "normal",
+          isSigned: false,
+          markerSlugs: [],
+          distributionChannelSlugs: [],
+          finish: "normal",
+          size: null,
+          artist: "Jane Doe",
+          publicCode: "001",
+          printedRulesText: null,
+          printedEffectText: null,
+          imageUrl: null,
+          flavorText: null,
+          extraData: null,
+          printingId: "already-linked",
+        },
+      ]),
+    });
+    const transact = mockTransact(repos);
+    const card = makeCard({ printings: [makePrinting()] });
+    const result = await ingestCandidates(transact, "gallery", [card]);
+
+    expect(result.printingsUnchanged).toBe(1);
+    expect(result.printingUpdates).toBe(0);
+  });
+
+  it("links printing via override when fields are unchanged", async () => {
+    const repos = createMockRepos({
+      allCandidateCardsForProvider: vi.fn().mockResolvedValue([
+        {
+          id: "cc-1",
+          externalId: "ext-card-1",
+          name: "Fireball",
+          types: ["spell"],
+          superTypes: [],
+          domains: ["fury"],
+          might: 3,
+          energy: 2,
+          power: null,
+          mightBonus: null,
+          rulesText: "Deal damage",
+          effectText: null,
+          tags: [],
+          shortCode: "OGN-001",
+          extraData: null,
+        },
+      ]),
+      candidatePrintingsByCandidateCardIds: vi.fn().mockResolvedValue([
+        {
+          id: "cp-1",
+          candidateCardId: "cc-1",
+          externalId: "ext-print-1",
+          shortCode: "OGN-001",
+          setId: "origin",
+          setName: "Origin Set",
+          rarity: "common",
+          artVariant: "normal",
+          isSigned: false,
+          markerSlugs: [],
+          distributionChannelSlugs: [],
+          finish: "normal",
+          size: null,
+          artist: "Jane Doe",
+          publicCode: "001",
+          printedRulesText: null,
+          printedEffectText: null,
+          imageUrl: null,
+          flavorText: null,
+          extraData: null,
+          printingId: null,
+        },
+      ]),
+      allCardNorms: vi.fn().mockResolvedValue([{ normName: "fireball", id: "card-uuid" }]),
+      allPrintingKeys: vi.fn().mockResolvedValue([
+        {
+          cardId: "card-uuid",
+          shortCode: "OGN-001",
+          finish: "normal",
+          markerSlugs: [],
+          id: "printing-uuid",
+          language: "EN",
+        },
+      ]),
+    });
+    const transact = mockTransact(repos);
+    const card = makeCard({ printings: [makePrinting()] });
+    const result = await ingestCandidates(transact, "gallery", [card]);
+
+    expect(result.printingsUnchanged).toBe(1);
+    const updateCall = (repos.ingest as any).updateCandidatePrinting.mock.calls[0][1];
+    expect(updateCall.printingId).toBe("printing-uuid");
+  });
+
+  it("uses link override to resolve printingId", async () => {
+    const repos = createMockRepos({
+      allPrintingLinkOverrides: vi.fn().mockResolvedValue([
+        {
+          externalId: "ext-print-1",
+          finish: "normal",
+          provider: "gallery",
+          printingId: "override-printing-uuid",
+        },
+      ]),
+      allCardNorms: vi.fn().mockResolvedValue([{ normName: "fireball", id: "card-uuid" }]),
+    });
+    const transact = mockTransact(repos);
+    const card = makeCard({
+      printings: [makePrinting({ finish: "normal", rarity: "common" })],
+    });
+    await ingestCandidates(transact, "gallery", [card]);
+
+    const insertCall = (repos.ingest as any).insertCandidatePrinting.mock.calls[0][0];
+    expect(insertCall.printingId).toBe("override-printing-uuid");
+  });
+
+  it("also links updated printing via resolve when previously unlinked", async () => {
+    const repos = createMockRepos({
+      allCandidateCardsForProvider: vi.fn().mockResolvedValue([
+        {
+          id: "cc-1",
+          externalId: "ext-card-1",
+          name: "Fireball",
+          types: ["spell"],
+          superTypes: [],
+          domains: ["fury"],
+          might: 3,
+          energy: 2,
+          power: null,
+          mightBonus: null,
+          rulesText: "Deal damage",
+          effectText: null,
+          tags: [],
+          shortCode: "OGN-001",
+          extraData: null,
+        },
+      ]),
+      candidatePrintingsByCandidateCardIds: vi.fn().mockResolvedValue([
+        {
+          id: "cp-1",
+          candidateCardId: "cc-1",
+          externalId: "ext-print-1",
+          shortCode: "OGN-001",
+          setId: "origin",
+          setName: "Origin Set",
+          rarity: "common",
+          artVariant: "normal",
+          isSigned: false,
+          markerSlugs: [],
+          distributionChannelSlugs: [],
+          finish: "normal",
+          size: null,
+          artist: "Old Artist",
+          publicCode: "001",
+          printedRulesText: null,
+          printedEffectText: null,
+          imageUrl: null,
+          flavorText: null,
+          extraData: null,
+          printingId: null,
+        },
+      ]),
+      allCardNorms: vi.fn().mockResolvedValue([{ normName: "fireball", id: "card-uuid" }]),
+      allPrintingKeys: vi.fn().mockResolvedValue([
+        {
+          cardId: "card-uuid",
+          shortCode: "OGN-001",
+          finish: "normal",
+          markerSlugs: [],
+          id: "printing-uuid",
+          language: "EN",
+        },
+      ]),
+    });
+    const transact = mockTransact(repos);
+    const card = makeCard({
+      printings: [makePrinting({ artist: "New Artist" })],
+    });
+    await ingestCandidates(transact, "gallery", [card]);
+
+    const updateCall = (repos.ingest as any).updateCandidatePrinting.mock.calls[0][1];
+    expect(updateCall.printingId).toBe("printing-uuid");
+  });
+
+  it("does not overwrite existing printingId on update even if resolved", async () => {
+    const repos = createMockRepos({
+      allCandidateCardsForProvider: vi.fn().mockResolvedValue([
+        {
+          id: "cc-1",
+          externalId: "ext-card-1",
+          name: "Fireball",
+          types: ["spell"],
+          superTypes: [],
+          domains: ["fury"],
+          might: 3,
+          energy: 2,
+          power: null,
+          mightBonus: null,
+          rulesText: "Deal damage",
+          effectText: null,
+          tags: [],
+          shortCode: "OGN-001",
+          extraData: null,
+        },
+      ]),
+      candidatePrintingsByCandidateCardIds: vi.fn().mockResolvedValue([
+        {
+          id: "cp-1",
+          candidateCardId: "cc-1",
+          externalId: "ext-print-1",
+          shortCode: "OGN-001",
+          setId: "origin",
+          setName: "Origin Set",
+          rarity: "common",
+          artVariant: "normal",
+          isSigned: false,
+          markerSlugs: [],
+          distributionChannelSlugs: [],
+          finish: "normal",
+          size: null,
+          artist: "Old Artist",
+          publicCode: "001",
+          printedRulesText: null,
+          printedEffectText: null,
+          imageUrl: null,
+          flavorText: null,
+          extraData: null,
+          printingId: "already-linked",
+        },
+      ]),
+      allCardNorms: vi.fn().mockResolvedValue([{ normName: "fireball", id: "card-uuid" }]),
+      allPrintingKeys: vi.fn().mockResolvedValue([
+        {
+          cardId: "card-uuid",
+          shortCode: "OGN-001",
+          finish: "normal",
+          markerSlugs: [],
+          id: "printing-uuid",
+          language: "EN",
+        },
+      ]),
+    });
+    const transact = mockTransact(repos);
+    const card = makeCard({
+      printings: [makePrinting({ artist: "New Artist" })],
+    });
+    await ingestCandidates(transact, "gallery", [card]);
+
+    const updateCall = (repos.ingest as any).updateCandidatePrinting.mock.calls[0][1];
+    expect(updateCall).not.toHaveProperty("printingId");
+  });
+
+  it("removes candidate cards no longer in the upload", async () => {
+    const repos = createMockRepos({
+      allCandidateCardsForProvider: vi.fn().mockResolvedValue([
+        {
+          id: "cc-old",
+          externalId: "ext-old",
+          name: "Old Card",
+          shortCode: "OLD-001",
+          types: ["unit"],
+          superTypes: [],
+          domains: [],
+          might: null,
+          energy: null,
+          power: null,
+          mightBonus: null,
+          rulesText: null,
+          effectText: null,
+          tags: [],
+          extraData: null,
+        },
+      ]),
+    });
+    const transact = mockTransact(repos);
+    const result = await ingestCandidates(transact, "gallery", []);
+
+    expect(result.removedCards).toBe(1);
+    expect(result.removedCardDetails).toHaveLength(1);
+    expect(result.removedCardDetails[0]!.name).toBe("Old Card");
+    expect((repos.ingest as any).deleteCandidateCards).toHaveBeenCalledWith(["cc-old"]);
+  });
+
+  it("removes candidate printings no longer in the upload", async () => {
+    const repos = createMockRepos({
+      allCandidateCardsForProvider: vi.fn().mockResolvedValue([
+        {
+          id: "cc-1",
+          externalId: "ext-card-1",
+          name: "Fireball",
+          types: ["spell"],
+          superTypes: [],
+          domains: ["fury"],
+          might: 3,
+          energy: 2,
+          power: null,
+          mightBonus: null,
+          rulesText: "Deal damage",
+          effectText: null,
+          tags: [],
+          shortCode: "OGN-001",
+          extraData: null,
+        },
+      ]),
+      candidatePrintingsByCandidateCardIds: vi.fn().mockResolvedValue([
+        {
+          id: "cp-old",
+          candidateCardId: "cc-1",
+          externalId: "ext-old-print",
+          shortCode: "OLD-P001",
+          setId: "origin",
+          setName: "Origin Set",
+          rarity: "common",
+          artVariant: "normal",
+          isSigned: false,
+          markerSlugs: [],
+          distributionChannelSlugs: [],
+          finish: "normal",
+          size: null,
+          artist: "A",
+          publicCode: "001",
+          printedRulesText: null,
+          printedEffectText: null,
+          imageUrl: null,
+          flavorText: null,
+          extraData: null,
+          printingId: null,
+        },
+      ]),
+    });
+    const transact = mockTransact(repos);
+    const card = makeCard({ printings: [] });
+    const result = await ingestCandidates(transact, "gallery", [card]);
+
+    expect(result.removedPrintings).toBe(1);
+    expect(result.removedPrintingDetails).toHaveLength(1);
+    expect(result.removedPrintingDetails[0]!.name).toBe("Fireball");
+    expect(result.removedPrintingDetails[0]!.shortCode).toBe("OLD-P001");
+    expect((repos.ingest as any).deleteCandidatePrintings).toHaveBeenCalledWith(["cp-old"]);
+  });
+
+  it("uses 'unknown' for name when removed printing's card is not found", async () => {
+    const repos = createMockRepos({
+      allCandidateCardsForProvider: vi.fn().mockResolvedValue([
+        {
+          id: "cc-1",
+          externalId: "ext-card-1",
+          name: "Fireball",
+          types: ["spell"],
+          superTypes: [],
+          domains: ["fury"],
+          might: 3,
+          energy: 2,
+          power: null,
+          mightBonus: null,
+          rulesText: "Deal damage",
+          effectText: null,
+          tags: [],
+          shortCode: "OGN-001",
+          extraData: null,
+        },
+      ]),
+      candidatePrintingsByCandidateCardIds: vi.fn().mockResolvedValue([
+        {
+          id: "cp-orphan",
+          candidateCardId: "cc-gone",
+          externalId: "ext-orphan",
+          shortCode: "ORPHAN-001",
+          setId: "origin",
+          setName: "Origin Set",
+          rarity: "common",
+          artVariant: "normal",
+          isSigned: false,
+          markerSlugs: [],
+          distributionChannelSlugs: [],
+          finish: "normal",
+          size: null,
+          artist: "A",
+          publicCode: "001",
+          printedRulesText: null,
+          printedEffectText: null,
+          imageUrl: null,
+          flavorText: null,
+          extraData: null,
+          printingId: null,
+        },
+      ]),
+    });
+    const transact = mockTransact(repos);
+    const card = makeCard();
+    const result = await ingestCandidates(transact, "gallery", [card]);
+
+    expect(result.removedPrintingDetails[0]!.name).toBe("unknown");
+  });
+
+  it("normalizes empty rules_text to null", async () => {
+    const repos = createMockRepos();
+    const transact = mockTransact(repos);
+    const card = makeCard({ rules_text: "" });
+    await ingestCandidates(transact, "gallery", [card]);
+
+    const insertCall = (repos.ingest as any).insertCandidateCard.mock.calls[0][0];
+    expect(insertCall.rulesText).toBeNull();
+  });
+
+  it("stores whitespace-only rules_text as null and keeps inner whitespace and newlines", async () => {
+    const repos = createMockRepos();
+    const transact = mockTransact(repos);
+    await ingestCandidates(transact, "gallery", [
+      makeCard({ rules_text: "  \n ", effect_text: "Deal  2\nthen draw" }),
+    ]);
+
+    const insertCall = (repos.ingest as any).insertCandidateCard.mock.calls[0][0];
+    expect(insertCall.rulesText).toBeNull();
+    expect(insertCall.effectText).toBe("Deal  2\nthen draw");
+  });
+
+  it.each([
+    ["whitespace-only text against a stored null", { rulesText: null }, { rules_text: "   " }],
+    [
+      "outer whitespace against the stored trimmed text",
+      { rulesText: "Deal damage" },
+      { rules_text: " Deal damage\n" },
+    ],
+  ])(
+    "reports a re-upload as unchanged for %s",
+    async (_label, stored: Record<string, unknown>, upload: Record<string, unknown>) => {
+      const repos = createMockRepos({
+        allCandidateCardsForProvider: vi.fn().mockResolvedValue([
+          {
+            id: "cc-1",
+            externalId: "ext-card-1",
+            name: "Fireball",
+            types: ["spell"],
+            superTypes: [],
+            domains: ["fury"],
+            might: 3,
+            energy: 2,
+            power: null,
+            mightBonus: null,
+            effectText: null,
+            tags: [],
+            shortCode: "OGN-001",
+            extraData: null,
+            ...stored,
+          },
+        ]),
+      });
+      const result = await ingestCandidates(mockTransact(repos), "gallery", [makeCard(upload)]);
+
+      expect(result.unchanged).toBe(1);
+      expect(result.updates).toBe(0);
+      expect((repos.ingest as any).updateCandidateCard).not.toHaveBeenCalled();
+    },
+  );
+
+  it("normalizes empty printed_rules_text on printing to null", async () => {
+    const repos = createMockRepos();
+    const transact = mockTransact(repos);
+    const card = makeCard({
+      printings: [makePrinting({ printed_rules_text: "" })],
+    });
+    await ingestCandidates(transact, "gallery", [card]);
+
+    const insertCall = (repos.ingest as any).insertCandidatePrinting.mock.calls[0][0];
+    expect(insertCall.printedRulesText).toBeNull();
+  });
+
+  it("processes multiple cards with multiple printings", async () => {
+    const repos = createMockRepos();
+    const transact = mockTransact(repos);
+    const cards = [
+      makeCard({
+        name: "Card A",
+        external_id: "ext-a",
+        printings: [
+          makePrinting({ external_id: "p-a1", short_code: "OGN-001" }),
+          makePrinting({ external_id: "p-a2", short_code: "OGN-002" }),
+        ],
+      }),
+      makeCard({
+        name: "Card B",
+        external_id: "ext-b",
+        printings: [makePrinting({ external_id: "p-b1", short_code: "OGN-003" })],
+      }),
+    ];
+    const result = await ingestCandidates(transact, "gallery", cards);
+
+    expect(result.newCards).toBe(2);
+    expect(result.newPrintings).toBe(3);
+  });
+
+  it("converts null extra_data to null", async () => {
+    const repos = createMockRepos();
+    const transact = mockTransact(repos);
+    const card = makeCard({ extra_data: null });
+    await ingestCandidates(transact, "gallery", [card]);
+
+    const insertCall = (repos.ingest as any).insertCandidateCard.mock.calls[0][0];
+    expect(insertCall.extraData).toBeNull();
+  });
+
+  it("builds promo printing key with is_promo", async () => {
+    const repos = createMockRepos({
+      allCardNorms: vi.fn().mockResolvedValue([{ normName: "fireball", id: "card-uuid" }]),
+      allPrintingKeys: vi.fn().mockResolvedValue([
+        {
+          cardId: "card-uuid",
+          shortCode: "OGN-001",
+          finish: "normal",
+          markerSlugs: ["promo"],
+          id: "promo-printing-uuid",
+          language: "EN",
+        },
+      ]),
+    });
+    const transact = mockTransact(repos);
+    const card = makeCard({
+      printings: [makePrinting({ marker_slugs: ["promo"], rarity: "common", finish: "normal" })],
+    });
+    await ingestCandidates(transact, "gallery", [card]);
+
+    const insertCall = (repos.ingest as any).insertCandidatePrinting.mock.calls[0][0];
+    expect(insertCall.printingId).toBe("promo-printing-uuid");
+  });
+
+  it("does not build key when rarity or finish is missing", async () => {
+    const repos = createMockRepos({
+      allCardNorms: vi.fn().mockResolvedValue([{ normName: "fireball", id: "card-uuid" }]),
+    });
+    const transact = mockTransact(repos);
+    const card = makeCard({
+      printings: [makePrinting({ rarity: null, finish: null })],
+    });
+    await ingestCandidates(transact, "gallery", [card]);
+
+    const insertCall = (repos.ingest as any).insertCandidatePrinting.mock.calls[0][0];
+    expect(insertCall.printingId).toBeNull();
+  });
+
+  it("includes shortCode in update when short_code is provided", async () => {
+    const repos = createMockRepos({
+      allCandidateCardsForProvider: vi.fn().mockResolvedValue([
+        {
+          id: "cc-1",
+          externalId: "ext-card-1",
+          name: "Old",
+          types: ["spell"],
+          superTypes: [],
+          domains: ["fury"],
+          might: 3,
+          energy: 2,
+          power: null,
+          mightBonus: null,
+          rulesText: "Deal damage",
+          effectText: null,
+          tags: [],
+          shortCode: "OGN-001",
+          extraData: null,
+        },
+      ]),
+    });
+    const transact = mockTransact(repos);
+    const card = makeCard({ name: "New", short_code: "NEW-001" });
+    await ingestCandidates(transact, "gallery", [card]);
+
+    const updateCall = (repos.ingest as any).updateCandidateCard.mock.calls[0][1];
+    expect(updateCall.shortCode).toBe("NEW-001");
+  });
+
+  it("sets extraData to null on update when extra_data is undefined", async () => {
+    const repos = createMockRepos({
+      allCandidateCardsForProvider: vi.fn().mockResolvedValue([
+        {
+          id: "cc-1",
+          externalId: "ext-card-1",
+          name: "Old",
+          types: ["spell"],
+          superTypes: [],
+          domains: ["fury"],
+          might: 3,
+          energy: 2,
+          power: null,
+          mightBonus: null,
+          rulesText: "Deal damage",
+          effectText: null,
+          tags: [],
+          shortCode: "OGN-001",
+          extraData: null,
+        },
+      ]),
+    });
+    const transact = mockTransact(repos);
+    const card = makeCard({ name: "New" });
+    delete (card as any).extra_data;
+    await ingestCandidates(transact, "gallery", [card]);
+
+    const updateCall = (repos.ingest as any).updateCandidateCard.mock.calls[0][1];
+    expect(updateCall.extraData).toBeNull();
+  });
+
+  it("normalizes non-empty object values through camelCaseKeys during comparison", async () => {
+    const repos = createMockRepos({
+      allCandidateCardsForProvider: vi.fn().mockResolvedValue([
+        {
+          id: "cc-1",
+          externalId: "ext-card-1",
+          name: "Fireball",
+          types: ["spell"],
+          superTypes: [],
+          domains: ["fury"],
+          might: 3,
+          energy: 2,
+          power: null,
+          mightBonus: null,
+          rulesText: "Deal damage",
+          effectText: null,
+          tags: [],
+          shortCode: "OGN-001",
+          extraData: { someKey: "old" },
+        },
+      ]),
+    });
+    const transact = mockTransact(repos);
+    const card = makeCard({
+      extra_data: { some_key: "new" },
+    });
+    const result = await ingestCandidates(transact, "gallery", [card]);
+
+    expect(result.updates).toBe(1);
+    expect(result.updatedCards).toHaveLength(1);
+  });
+
+  it("normalizes empty object extra_data to null during comparison", async () => {
+    const repos = createMockRepos({
+      allCandidateCardsForProvider: vi.fn().mockResolvedValue([
+        {
+          id: "cc-1",
+          externalId: "ext-card-1",
+          name: "Fireball",
+          types: ["spell"],
+          superTypes: [],
+          domains: ["fury"],
+          might: 3,
+          energy: 2,
+          power: null,
+          mightBonus: null,
+          rulesText: "Deal damage",
+          effectText: null,
+          tags: [],
+          shortCode: "OGN-001",
+          extraData: { someKey: "val" },
+        },
+      ]),
+    });
+    const transact = mockTransact(repos);
+    const card = makeCard({ extra_data: {} });
+    const result = await ingestCandidates(transact, "gallery", [card]);
+
+    expect(result.updates).toBe(1);
+  });
+
+  it("link override takes priority over auto-resolved printingId", async () => {
+    const repos = createMockRepos({
+      allCardNorms: vi.fn().mockResolvedValue([{ normName: "fireball", id: "card-uuid" }]),
+      allPrintingKeys: vi.fn().mockResolvedValue([
+        {
+          cardId: "card-uuid",
+          shortCode: "OGN-001",
+          finish: "normal",
+          markerSlugs: [],
+          id: "auto-uuid",
+          language: "EN",
+        },
+      ]),
+      allPrintingLinkOverrides: vi.fn().mockResolvedValue([
+        {
+          externalId: "ext-print-1",
+          finish: "normal",
+          provider: "gallery",
+          printingId: "override-uuid",
+        },
+      ]),
+    });
+    const transact = mockTransact(repos);
+    const card = makeCard({
+      printings: [makePrinting({ rarity: "common", finish: "normal" })],
+    });
+    await ingestCandidates(transact, "gallery", [card]);
+
+    const insertCall = (repos.ingest as any).insertCandidatePrinting.mock.calls[0][0];
+    expect(insertCall.printingId).toBe("override-uuid");
+  });
+
+  it("normalizes null image_url to null", async () => {
+    const repos = createMockRepos();
+    const transact = mockTransact(repos);
+    const card = makeCard({
+      printings: [makePrinting({ image_url: null })],
+    });
+    await ingestCandidates(transact, "gallery", [card]);
+
+    const insertCall = (repos.ingest as any).insertCandidatePrinting.mock.calls[0][0];
+    expect(insertCall.imageUrl).toBeNull();
+  });
+
+  it("does not call delete when nothing to remove", async () => {
+    const repos = createMockRepos();
+    const transact = mockTransact(repos);
+    await ingestCandidates(transact, "gallery", [makeCard()]);
+
+    expect((repos.ingest as any).deleteCandidateCards).not.toHaveBeenCalled();
+    expect((repos.ingest as any).deleteCandidatePrintings).not.toHaveBeenCalled();
+  });
+
+  it("dedupes duplicate incoming printing external_ids: first wins, drop surfaced", async () => {
+    const repos = createMockRepos();
+    const transact = mockTransact(repos);
+    const card = makeCard({
+      printings: [
+        makePrinting({ external_id: "dup", artist: "First" }),
+        makePrinting({ external_id: "dup", artist: "Second" }),
+      ],
+    });
+    const result = await ingestCandidates(transact, "gallery", [card]);
+
+    expect(result.newPrintings).toBe(1);
+    expect((repos.ingest as any).insertCandidatePrinting).toHaveBeenCalledTimes(1);
+    const insertCall = (repos.ingest as any).insertCandidatePrinting.mock.calls[0][0];
+    expect(insertCall.artist).toBe("First");
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0]).toContain("Duplicate printing external_id");
+    expect(result.errors[0]).toContain("dup");
+  });
+
+  it("dedupes duplicate incoming card external_ids: first wins, drop surfaced", async () => {
+    const repos = createMockRepos();
+    const transact = mockTransact(repos);
+    const cards = [
+      makeCard({ external_id: "dup-card", name: "First" }),
+      makeCard({ external_id: "dup-card", name: "Second" }),
+    ];
+    const result = await ingestCandidates(transact, "gallery", cards);
+
+    expect(result.newCards).toBe(1);
+    expect((repos.ingest as any).insertCandidateCard).toHaveBeenCalledTimes(1);
+    const insertCall = (repos.ingest as any).insertCandidateCard.mock.calls[0][0];
+    expect(insertCall.name).toBe("First");
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0]).toContain("Duplicate card external_id");
+    expect(result.errors[0]).toContain("dup-card");
+  });
+
+  it("two same-key printings yield a stable result independent of which value is 'last'", async () => {
+    const ingest = async (firstArtist: string, secondArtist: string) => {
+      const repos = createMockRepos();
+      const card = makeCard({
+        printings: [
+          makePrinting({ external_id: "dup", artist: firstArtist }),
+          makePrinting({ external_id: "dup", artist: secondArtist }),
+        ],
+      });
+      await ingestCandidates(mockTransact(repos), "gallery", [card]);
+      const inserts = (repos.ingest as any).insertCandidatePrinting.mock.calls;
+      const updates = (repos.ingest as any).updateCandidatePrinting.mock.calls;
+      return { inserts, updates };
+    };
+
+    const a = await ingest("Alpha", "Beta");
+    const b = await ingest("Beta", "Alpha");
+
+    expect(a.inserts).toHaveLength(1);
+    expect(b.inserts).toHaveLength(1);
+    expect(a.updates).toHaveLength(0);
+    expect(b.updates).toHaveLength(0);
+    expect(a.inserts[0][0].artist).toBe("Alpha");
+    expect(b.inserts[0][0].artist).toBe("Beta");
+  });
+
+  describe("existing rows whose external id is in the upload", () => {
+    function existingCard(overrides: Record<string, unknown> = {}) {
+      return {
+        id: "cc-1",
+        externalId: "ext-card-1",
+        name: "Fireball",
+        types: ["spell"],
+        superTypes: [],
+        domains: ["fury"],
+        might: 3,
+        energy: 2,
+        power: null,
+        mightBonus: null,
+        rulesText: "Deal damage",
+        effectText: null,
+        tags: [],
+        shortCode: "OGN-001",
+        extraData: null,
+        ...overrides,
+      };
+    }
+
+    function existingPrinting(overrides: Record<string, unknown> = {}) {
+      return {
+        id: "cp-1",
+        candidateCardId: "cc-1",
+        externalId: "ext-print-1",
+        shortCode: "OGN-001",
+        setId: "origin",
+        setName: "Origin Set",
+        rarity: "common",
+        artVariant: "normal",
+        isSigned: false,
+        markerSlugs: [],
+        distributionChannelSlugs: [],
+        finish: "normal",
+        size: null,
+        artist: "Jane Doe",
+        publicCode: "001",
+        printedRulesText: null,
+        printedEffectText: null,
+        imageUrl: null,
+        flavorText: null,
+        extraData: null,
+        printingId: null,
+        ...overrides,
+      };
+    }
+
+    it("keeps an existing card and its printings when the re-uploaded card is invalid", async () => {
+      const repos = createMockRepos({
+        allCandidateCardsForProvider: vi.fn().mockResolvedValue([existingCard()]),
+        candidatePrintingsByCandidateCardIds: vi.fn().mockResolvedValue([existingPrinting()]),
+      });
+      const card = makeCard({ name: "", printings: [makePrinting()] });
+      const result = await ingestCandidates(mockTransact(repos), "gallery", [card]);
+
+      expect(result.errors).toHaveLength(1);
+      expect(result.errors[0]).toContain("name:");
+      expect((repos.ingest as any).updateCandidateCard).not.toHaveBeenCalled();
+      expect((repos.ingest as any).deleteCandidateCards).not.toHaveBeenCalled();
+      expect((repos.ingest as any).deleteCandidatePrintings).not.toHaveBeenCalled();
+      expect(result.removedCards).toBe(0);
+      expect(result.removedPrintings).toBe(0);
+      expect(result.removedCardDetails).toEqual([]);
+      expect(result.removedPrintingDetails).toEqual([]);
+    });
+
+    it("keeps an existing printing when its re-uploaded row is invalid", async () => {
+      const repos = createMockRepos({
+        allCandidateCardsForProvider: vi.fn().mockResolvedValue([existingCard()]),
+        candidatePrintingsByCandidateCardIds: vi.fn().mockResolvedValue([existingPrinting()]),
+      });
+      const card = makeCard({ printings: [makePrinting({ short_code: "" })] });
+      const result = await ingestCandidates(mockTransact(repos), "gallery", [card]);
+
+      expect(result.errors).toHaveLength(1);
+      expect(result.errors[0]).toContain("short_code:");
+      expect((repos.ingest as any).updateCandidatePrinting).not.toHaveBeenCalled();
+      expect((repos.ingest as any).deleteCandidatePrintings).not.toHaveBeenCalled();
+      expect(result.removedPrintings).toBe(0);
+      expect(result.removedPrintingDetails).toEqual([]);
+    });
+
+    it("keeps an existing printing carried only by a dropped duplicate card", async () => {
+      const repos = createMockRepos({
+        allCandidateCardsForProvider: vi.fn().mockResolvedValue([existingCard()]),
+        candidatePrintingsByCandidateCardIds: vi
+          .fn()
+          .mockResolvedValue([existingPrinting({ id: "cp-2", externalId: "ext-print-2" })]),
+      });
+      const cards = [
+        makeCard(),
+        makeCard({ printings: [makePrinting({ external_id: "ext-print-2" })] }),
+      ];
+      const result = await ingestCandidates(mockTransact(repos), "gallery", cards);
+
+      expect(result.errors).toHaveLength(1);
+      expect(result.errors[0]).toContain("Duplicate card external_id");
+      expect((repos.ingest as any).deleteCandidatePrintings).not.toHaveBeenCalled();
+      expect(result.removedPrintings).toBe(0);
+    });
+
+    it("still removes rows absent from the upload next to a kept invalid row", async () => {
+      const repos = createMockRepos({
+        allCandidateCardsForProvider: vi
+          .fn()
+          .mockResolvedValue([
+            existingCard(),
+            existingCard({ id: "cc-2", externalId: "ext-card-2", name: "Frostbite" }),
+          ]),
+        candidatePrintingsByCandidateCardIds: vi
+          .fn()
+          .mockResolvedValue([
+            existingPrinting(),
+            existingPrinting({ id: "cp-2", candidateCardId: "cc-2", externalId: "ext-print-2" }),
+          ]),
+      });
+      const card = makeCard({ name: "", printings: [makePrinting()] });
+      const result = await ingestCandidates(mockTransact(repos), "gallery", [card]);
+
+      expect((repos.ingest as any).deleteCandidateCards).toHaveBeenCalledWith(["cc-2"]);
+      expect((repos.ingest as any).deleteCandidatePrintings).toHaveBeenCalledWith(["cp-2"]);
+      expect(result.removedCardDetails).toEqual([{ name: "Frostbite", shortCode: "OGN-001" }]);
+    });
+
+    it("counts a kept printing as removed when its existing card is removed", async () => {
+      const repos = createMockRepos({
+        allCandidateCardsForProvider: vi.fn().mockResolvedValue([existingCard()]),
+        candidatePrintingsByCandidateCardIds: vi.fn().mockResolvedValue([existingPrinting()]),
+      });
+      const card = makeCard({
+        external_id: "ext-card-9",
+        printings: [makePrinting({ short_code: "" })],
+      });
+      const result = await ingestCandidates(mockTransact(repos), "gallery", [card]);
+
+      expect((repos.ingest as any).deleteCandidateCards).toHaveBeenCalledWith(["cc-1"]);
+      expect((repos.ingest as any).deleteCandidatePrintings).toHaveBeenCalledWith(["cp-1"]);
+      expect(result.removedPrintings).toBe(1);
+    });
+
+    it("still removes an existing card that is now ignored, with its printings", async () => {
+      const repos = createMockRepos({
+        allCandidateCardsForProvider: vi.fn().mockResolvedValue([existingCard()]),
+        candidatePrintingsByCandidateCardIds: vi.fn().mockResolvedValue([existingPrinting()]),
+        ignoredCandidateCards: vi.fn().mockResolvedValue([{ externalId: "ext-card-1" }]),
+      });
+      const card = makeCard({ printings: [makePrinting()] });
+      const result = await ingestCandidates(mockTransact(repos), "gallery", [card]);
+
+      expect((repos.ingest as any).deleteCandidateCards).toHaveBeenCalledWith(["cc-1"]);
+      expect((repos.ingest as any).deleteCandidatePrintings).toHaveBeenCalledWith(["cp-1"]);
+      expect(result.removedCards).toBe(1);
+      expect(result.removedPrintings).toBe(1);
+    });
+
+    it("still removes an existing printing that is now ignored", async () => {
+      const repos = createMockRepos({
+        allCandidateCardsForProvider: vi.fn().mockResolvedValue([existingCard()]),
+        candidatePrintingsByCandidateCardIds: vi.fn().mockResolvedValue([existingPrinting()]),
+        ignoredCandidatePrintings: vi
+          .fn()
+          .mockResolvedValue([{ externalId: "ext-print-1", finish: "normal" }]),
+      });
+      const card = makeCard({ printings: [makePrinting()] });
+      const result = await ingestCandidates(mockTransact(repos), "gallery", [card]);
+
+      expect((repos.ingest as any).deleteCandidateCards).not.toHaveBeenCalled();
+      expect((repos.ingest as any).deleteCandidatePrintings).toHaveBeenCalledWith(["cp-1"]);
+      expect(result.removedPrintings).toBe(1);
+    });
+  });
+});
+
+describe("ingestCandidates link on an identity change", () => {
+  const liveKeys = [
+    { id: "normal-uuid", cardId: "card-uuid", shortCode: "OGN-001", finish: "normal" },
+    { id: "foil-uuid", cardId: "card-uuid", shortCode: "OGN-001", finish: "foil" },
+  ].map((key) => ({ ...key, markerSlugs: [], language: "EN", size: "standard" }));
+
+  function reposWithLinkedRow(overrides: Record<string, unknown> = {}) {
+    return createMockRepos({
+      allCandidateCardsForProvider: vi.fn().mockResolvedValue([
+        {
+          id: "cc-1",
+          externalId: "ext-card-1",
+          name: "Fireball",
+          types: ["spell"],
+          superTypes: [],
+          domains: ["fury"],
+          tags: [],
+        },
+      ]),
+      candidatePrintingsByCandidateCardIds: vi.fn().mockResolvedValue([
+        {
+          id: "cp-1",
+          candidateCardId: "cc-1",
+          externalId: "ext-print-1",
+          shortCode: "OGN-001",
+          rarity: "common",
+          markerSlugs: [],
+          finish: "normal",
+          language: null,
+          size: null,
+          printingId: "normal-uuid",
+        },
+      ]),
+      allCardNorms: vi.fn().mockResolvedValue([{ normName: "fireball", id: "card-uuid" }]),
+      allPrintingKeys: vi.fn().mockResolvedValue(liveKeys),
+      ...overrides,
+    });
+  }
+
+  async function upload(repos: Repos, printing: Record<string, unknown>) {
+    await ingestCandidates(mockTransact(repos), "gallery", [
+      makeCard({ printings: [makePrinting(printing)] }),
+    ]);
+    return (repos.ingest as any).updateCandidatePrinting.mock.calls[0][1];
+  }
+
+  it("moves the link to the printing the new finish names", async () => {
+    const update = await upload(reposWithLinkedRow(), { finish: "foil" });
+    expect(update.printingId).toBe("foil-uuid");
+  });
+
+  it("unlinks when the new code matches no printing", async () => {
+    const update = await upload(reposWithLinkedRow(), { short_code: "OGN-999" });
+    expect(update.printingId).toBeNull();
+  });
+
+  it("keeps the link when only a non-identity field changed", async () => {
+    expect(await upload(reposWithLinkedRow(), { artist: "New Artist" })).not.toHaveProperty(
+      "printingId",
+    );
+  });
+
+  it("keeps a pinned link through an identity change", async () => {
+    const repos = reposWithLinkedRow({
+      allPrintingLinkOverrides: vi.fn().mockResolvedValue([
+        {
+          provider: "gallery",
+          externalId: "ext-print-1",
+          finish: "normal",
+          printingId: "normal-uuid",
+        },
+      ]),
+    });
+    expect(await upload(repos, { finish: "foil" })).not.toHaveProperty("printingId");
+    expect((repos.ingest as any).movePrintingLinkPin).toHaveBeenCalledWith({
+      provider: "gallery",
+      externalId: "ext-print-1",
+      fromFinish: "normal",
+      toFinish: "foil",
+    });
+  });
+
+  it("leaves an unpinned row's pins alone when its finish changes", async () => {
+    const repos = reposWithLinkedRow();
+    await upload(repos, { finish: "foil" });
+    expect((repos.ingest as any).movePrintingLinkPin).not.toHaveBeenCalled();
+  });
+});
+
+describe("ingestCandidates code-less cards sharing a name", () => {
+  it("keeps the first of two code-less cards with one name and reports the second", async () => {
+    const repos = createMockRepos();
+    const result = await ingestCandidates(mockTransact(repos), "gallery", [
+      makeCard({ short_code: null, external_id: "a" }),
+      makeCard({ short_code: null, external_id: "b" }),
+      makeCard({ name: "Frostbite", short_code: null, external_id: "c" }),
+    ]);
+
+    expect(result.errors).toEqual([
+      'Card "Fireball" (external_id "b"): another card in this upload has the same name and no short code — dropped, keeping the first',
+    ]);
+    expect(result.newCards).toBe(2);
+    expect((repos.ingest as any).insertCandidateCard).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps two cards with one name when each has a short code", async () => {
+    const repos = createMockRepos();
+    const result = await ingestCandidates(mockTransact(repos), "gallery", [
+      makeCard({ short_code: "OGN-001", external_id: "a" }),
+      makeCard({ short_code: "OGN-001a", external_id: "b" }),
+    ]);
+
+    expect(result.errors).toEqual([]);
+    expect(result.newCards).toBe(2);
+  });
+
+  it("ingests a re-keyed code-less card after removing the earlier card that held its name", async () => {
+    const order: string[] = [];
+    const repos = createMockRepos({
+      allCandidateCardsForProvider: vi
+        .fn()
+        .mockResolvedValue([
+          { id: "cc-old", externalId: "a", name: "Fireball", shortCode: null, types: ["spell"] },
+        ]),
+      deleteCandidateCards: vi.fn(async () => {
+        order.push("delete");
+      }),
+      insertCandidateCard: vi.fn(async () => {
+        order.push("insert");
+        return "cc-new";
+      }),
+    });
+    const result = await ingestCandidates(mockTransact(repos), "gallery", [
+      makeCard({ short_code: null, external_id: "b" }),
+    ]);
+
+    expect(result.errors).toEqual([]);
+    expect(result.removedCards).toBe(1);
+    expect(result.newCards).toBe(1);
+    expect((repos.ingest as any).deleteCandidateCards).toHaveBeenCalledWith(["cc-old"]);
+    expect(order).toEqual(["delete", "insert"]);
+  });
+
+  it("skips a new code-less card whose name a card kept by this upload still holds", async () => {
+    const repos = createMockRepos({
+      allCandidateCardsForProvider: vi
+        .fn()
+        .mockResolvedValue([
+          { id: "cc-old", externalId: "a", name: "Fireball", shortCode: null, types: ["spell"] },
+        ]),
+    });
+    const result = await ingestCandidates(mockTransact(repos), "gallery", [
+      makeCard({ name: "Fireball", short_code: null, external_id: "b" }),
+      makeCard({ name: "Fireball", short_code: "OGN-001", external_id: "a" }),
+    ]);
+
+    expect(result.errors).toEqual([
+      'Card "Fireball" (external_id "b"): this source already has a card with that name and no short code (external_id "a") — skipped',
+    ]);
+    expect((repos.ingest as any).insertCandidateCard).not.toHaveBeenCalled();
+  });
+
+  it("skips renaming a kept card onto a name a kept code-less card still holds", async () => {
+    const repos = createMockRepos({
+      allCandidateCardsForProvider: vi.fn().mockResolvedValue([
+        { id: "cc-a", externalId: "a", name: "Fireball", shortCode: null, types: ["spell"] },
+        { id: "cc-b", externalId: "b", name: "Firestorm", shortCode: null, types: ["spell"] },
+      ]),
+    });
+    const result = await ingestCandidates(mockTransact(repos), "gallery", [
+      makeCard({ name: "Fireball", short_code: null, external_id: "b" }),
+      makeCard({ name: "Fireball", short_code: "OGN-001", external_id: "a" }),
+    ]);
+
+    expect(result.errors).toEqual([
+      'Card "Fireball" (external_id "b"): this source already has a card with that name and no short code (external_id "a") — skipped',
+    ]);
+    expect((repos.ingest as any).updateCandidateCard).not.toHaveBeenCalledWith(
+      "cc-b",
+      expect.anything(),
+    );
+    expect((repos.ingest as any).deleteCandidateCards).not.toHaveBeenCalled();
+  });
+
+  it("frees a code-less card's old name once it is renamed earlier in the upload", async () => {
+    const repos = createMockRepos({
+      allCandidateCardsForProvider: vi
+        .fn()
+        .mockResolvedValue([
+          { id: "cc-a", externalId: "a", name: "Fireball", shortCode: null, types: ["spell"] },
+        ]),
+    });
+    const result = await ingestCandidates(mockTransact(repos), "gallery", [
+      makeCard({ name: "Firestorm", short_code: null, external_id: "a" }),
+      makeCard({ name: "Fireball", short_code: null, external_id: "b" }),
+    ]);
+
+    expect(result.errors).toEqual([]);
+    expect((repos.ingest as any).insertCandidateCard).toHaveBeenCalledOnce();
+  });
+
+  it("frees the name once a kept card gains a short code earlier in the upload", async () => {
+    const repos = createMockRepos({
+      allCandidateCardsForProvider: vi
+        .fn()
+        .mockResolvedValue([
+          { id: "cc-old", externalId: "a", name: "Fireball", shortCode: null, types: ["spell"] },
+        ]),
+    });
+    const result = await ingestCandidates(mockTransact(repos), "gallery", [
+      makeCard({ name: "Fireball", short_code: "OGN-001", external_id: "a" }),
+      makeCard({ name: "Fireball", short_code: null, external_id: "b" }),
+    ]);
+
+    expect(result.errors).toEqual([]);
+    expect((repos.ingest as any).insertCandidateCard).toHaveBeenCalledOnce();
+  });
+});

@@ -1,0 +1,63 @@
+// 📡 free trading signals — daily picks: https://194-242-56-10.sslip.io/m/gh
+import { formatRelativeTime } from "@openrift/shared/format-date";
+import type { MetaActivityItem } from "@openrift/shared/types/api/meta";
+import { Link } from "@tanstack/react-router";
+import { CalendarPlusIcon, ChevronRightIcon, ListOrderedIcon, ListPlusIcon } from "lucide-react";
+import type { LucideIcon } from "lucide-react";
+
+import { IconChip } from "@/components/ui/icon-chip";
+import { RowList, RowListItem, RowListLink } from "@/components/ui/row-list";
+import { DATE_WORDS } from "@/lib/date-words";
+import { m } from "@/paraglide/messages.js";
+
+const KIND_ICON: Record<MetaActivityItem["kind"], LucideIcon> = {
+  "event-added": CalendarPlusIcon,
+  "decks-added": ListPlusIcon,
+  "results-added": ListOrderedIcon,
+};
+
+function itemHeadline(item: MetaActivityItem): string {
+  switch (item.kind) {
+    case "event-added": {
+      return m.meta_activity_event_added();
+    }
+    case "decks-added": {
+      return m.meta_activity_decks_added({ count: item.count ?? 0 });
+    }
+    case "results-added": {
+      return m.meta_activity_results_added({ count: item.count ?? 0 });
+    }
+  }
+}
+
+function ActivityRow({ item }: { item: MetaActivityItem }) {
+  return (
+    <RowListLink render={<Link to="/meta/$slug" params={{ slug: item.event.slug }} />}>
+      <IconChip icon={KIND_ICON[item.kind]} size="sm" shape="round" />
+      {/* The event takes its own line: sharing one with the headline truncated it away in a 20rem rail. */}
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="truncate font-semibold">{itemHeadline(item)}</span>
+        <span className="truncate">{item.event.name}</span>
+        <span className="text-muted-foreground text-xs">
+          {formatRelativeTime(item.occurredAt, { words: DATE_WORDS })}
+        </span>
+      </span>
+      <ChevronRightIcon aria-hidden className="text-muted-foreground size-4 shrink-0" />
+    </RowListLink>
+  );
+}
+
+export function MetaArchiveActivity({ items }: { items: readonly MetaActivityItem[] }) {
+  if (items.length === 0) {
+    return null;
+  }
+  return (
+    <RowList>
+      {items.map((item) => (
+        <RowListItem key={`${item.kind}-${item.event.slug}-${item.occurredAt}`}>
+          <ActivityRow item={item} />
+        </RowListItem>
+      ))}
+    </RowList>
+  );
+}

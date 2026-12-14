@@ -1,0 +1,14 @@
+{
+  "ignorePatterns": [
+    "**/dist",
+    "**/.output",
+    "**/routeTree.gen.ts",
+    "**/coverage",
+    "packages/shared/generated/**"
+  ],
+  "experimentalSortImports": {},
+  "sortTailwindcss": {
+    "attributes": ["class", "className"],
+    "functions": ["cn", "clsx"]
+  }
+}

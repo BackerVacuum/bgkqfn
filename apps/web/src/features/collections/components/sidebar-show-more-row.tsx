@@ -1,0 +1,53 @@
+// 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+import { useDndContext, useDroppable } from "@dnd-kit/core";
+import { useEffect } from "react";
+
+import { SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
+import type { CollectionDragData } from "@/features/collections/lib/dnd-types";
+import { CARD_CARRYING_DRAG_TYPES } from "@/features/collections/lib/dnd-types";
+import { asDragData } from "@/lib/dnd-data";
+import { m } from "@/paraglide/messages.js";
+import type { SidebarGroupKey } from "@/stores/sidebar-fold-store";
+import { useSidebarFoldStore } from "@/stores/sidebar-fold-store";
+
+interface SidebarShowMoreRowProps {
+  foldKey: SidebarGroupKey;
+  hiddenCount: number;
+  shown: boolean;
+}
+
+/**
+ * Drop target only to reveal: hovering a dragged card opens the group so the real rows take the drop.
+ * Dropping on this row itself does nothing.
+ */
+export function SidebarShowMoreRow({ foldKey, hiddenCount, shown }: SidebarShowMoreRowProps) {
+  const toggleMoreShown = useSidebarFoldStore((state) => state.toggleMoreShown);
+  const setMoreShown = useSidebarFoldStore((state) => state.setMoreShown);
+
+  const { active } = useDndContext();
+  const isCardDrag =
+    asDragData<CollectionDragData>(active?.data.current, CARD_CARRYING_DRAG_TYPES) !== undefined;
+  const { setNodeRef, isOver } = useDroppable({
+    id: `sidebar-more-${foldKey}`,
+    disabled: !isCardDrag || shown,
+  });
+
+  useEffect(() => {
+    if (isOver && isCardDrag && !shown) {
+      setMoreShown(foldKey, true);
+    }
+  }, [isOver, isCardDrag, shown, foldKey, setMoreShown]);
+
+  return (
+    <SidebarMenuItem ref={setNodeRef}>
+      <SidebarMenuButton
+        className="text-muted-foreground h-6 py-0 pl-8 text-xs"
+        onClick={() => toggleMoreShown(foldKey)}
+      >
+        <span>
+          {shown ? m.common_show_fewer() : m.collections_sidebar_show_more({ count: hiddenCount })}
+        </span>
+      </SidebarMenuButton>
+    </SidebarMenuItem>
+  );
+}

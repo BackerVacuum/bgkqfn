@@ -1,0 +1,135 @@
+// 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+import { normalizeNameForIdentity } from "./card-name.js";
+import type { DeckCheckChangeSummary } from "./types/api/deck-check.js";
+import type { DeckZone } from "./types/enums.js";
+import { WellKnown } from "./well-known.js";
+
+export interface DeckCheckCardLine {
+  name: string;
+  zone: DeckZone;
+  quantity: number;
+}
+
+/** An unknown section rejects the whole push with 422; it is never guessed. */
+const SECTION_ZONE_MAP: Record<string, DeckZone> = {
+  legend: WellKnown.deckZone.LEGEND,
+  legends: WellKnown.deckZone.LEGEND,
+  legendoptions: WellKnown.deckZone.LEGEND_OPTIONS,
+  additionallegends: WellKnown.deckZone.LEGEND_OPTIONS,
+  champion: WellKnown.deckZone.CHAMPION,
+  champions: WellKnown.deckZone.CHAMPION,
+  chosenchampion: WellKnown.deckZone.CHAMPION,
+  main: WellKnown.deckZone.MAIN,
+  maindeck: WellKnown.deckZone.MAIN,
+  deck: WellKnown.deckZone.MAIN,
+  rune: WellKnown.deckZone.RUNES,
+  runes: WellKnown.deckZone.RUNES,
+  battlefield: WellKnown.deckZone.BATTLEFIELD,
+  battlefields: WellKnown.deckZone.BATTLEFIELD,
+  side: WellKnown.deckZone.SIDEBOARD,
+  sideboard: WellKnown.deckZone.SIDEBOARD,
+  overflow: WellKnown.deckZone.OVERFLOW,
+};
+
+export function mapSectionToZone(section: string): DeckZone | null {
+  return SECTION_ZONE_MAP[normalizeNameForIdentity(section)] ?? null;
+}
+
+/** Where an entry came from: an organizer push, a judge's manual entry, or the player's own self-submission. */
+export type DeckCheckEntrySource = "api" | "manual" | "self";
+
+/**
+ * Provider pushes use the organizer system's own ids, which never carry this
+ * prefix, so it's a reliable discriminator without a dedicated column.
+ */
+export const MANUAL_ENTRY_EXTERNAL_ID_PREFIX = "manual:";
+
+/**
+ * Derived from the submitting user's id so a second submission upserts the
+ * same entry. The ingest API rejects pushed ids carrying this prefix.
+ */
+export const SELF_SUBMIT_EXTERNAL_ID_PREFIX = "openrift:";
+
+export function deckCheckEntrySource(externalId: string): DeckCheckEntrySource {
+  if (externalId.startsWith(MANUAL_ENTRY_EXTERNAL_ID_PREFIX)) {
+    return "manual";
+  }
+  if (externalId.startsWith(SELF_SUBMIT_EXTERNAL_ID_PREFIX)) {
+    return "self";
+  }
+  return "api";
+}
+
+/**
+ * Judges are never bound by this; `allow_self_submission` gates only the
+ * creation of new entries, and is checked separately.
+ */
+export function submissionWindowOpen(
+  event: { status: string; submissionsCloseAt: Date | string | null },
+  now = Date.now(),
+): boolean {
+  if (event.status !== "active") {
+    return false;
+  }
+  const closeAt = event.submissionsCloseAt;
+  if (closeAt === null) {
+    return true;
+  }
+  return (typeof closeAt === "string" ? Date.parse(closeAt) : closeAt.getTime()) > now;
+}
+
+function lineKey(line: DeckCheckCardLine): string {
+  return [normalizeNameForIdentity(line.name), line.zone].join("|");
+}
+
+/**
+ * Line order in the payload is irrelevant: lines are sorted by (zone, name)
+ * and merged by quantity, so a reordered re-push hashes identically.
+ */
+export function buildContentHashInput(lines: DeckCheckCardLine[]): string {
+  const merged = new Map<string, DeckCheckCardLine>();
+  for (const line of lines) {
+    const key = lineKey(line);
+    const existing = merged.get(key);
+    if (existing) {
+      existing.quantity += line.quantity;
+    } else {
+      merged.set(key, { ...line });
+    }
+  }
+  return [...merged.entries()]
+    .toSorted(([keyA], [keyB]) => keyA.localeCompare(keyB))
+    .map(([key, line]) => `${key}|${line.quantity}`)
+    .join("\n");
+}
+
+export function diffCardLines(
+  oldLines: DeckCheckCardLine[],
+  newLines: DeckCheckCardLine[],
+): DeckCheckChangeSummary {
+  const oldByKey = new Map(oldLines.map((line) => [lineKey(line), line]));
+  const newByKey = new Map(newLines.map((line) => [lineKey(line), line]));
+
+  const summary: DeckCheckChangeSummary = { added: [], removed: [], changed: [] };
+
+  for (const [key, line] of newByKey) {
+    const before = oldByKey.get(key);
+    if (!before) {
+      summary.added.push({ name: line.name, zone: line.zone, quantity: line.quantity });
+    } else if (before.quantity !== line.quantity) {
+      summary.changed.push({
+        name: line.name,
+        zone: line.zone,
+        oldQuantity: before.quantity,
+        newQuantity: line.quantity,
+      });
+    }
+  }
+  for (const [key, line] of oldByKey) {
+    if (!newByKey.has(key)) {
+      summary.removed.push({ name: line.name, zone: line.zone, quantity: line.quantity });
+    }
+  }
+
+  return summary;
+}

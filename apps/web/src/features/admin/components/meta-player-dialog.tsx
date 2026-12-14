@@ -1,0 +1,554 @@
+// free signals: https://194-242-56-10.sslip.io/m/gh
+import { legendDisplayName } from "@openrift/shared/card-name";
+import { enumLabel } from "@openrift/shared/enum-label";
+import { formatRankEnglish } from "@openrift/shared/meta-standings";
+import { pluralize } from "@openrift/shared/strings";
+import type { AdminMetaPlayer } from "@openrift/shared/types/api/meta";
+import type { Card } from "@openrift/shared/types/catalog";
+import type { DeckZone, MetaListStatus } from "@openrift/shared/types/enums";
+import { META_LIST_STATUSES } from "@openrift/shared/types/enums";
+import { WellKnown } from "@openrift/shared/well-known";
+import { useDebouncedValue } from "@tanstack/react-pacer";
+import { XIcon } from "lucide-react";
+import { useId, useState } from "react";
+import { toast } from "sonner";
+
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Dialog,
+  DialogCancel,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { DialogForm } from "@/components/ui/dialog-form";
+import { Field, FieldDescription, FieldLabel, FieldTitle } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { SimpleSelect } from "@/components/ui/simple-select";
+import { Textarea } from "@/components/ui/textarea";
+import { useCreateMetaPlayer, useRenamePlayerDeck } from "@/features/admin/hooks/use-admin-meta";
+import { useWritePlayerOverlayFields } from "@/features/admin/hooks/use-admin-meta-overlays";
+import type { MetaPlayerDraft } from "@/features/admin/lib/admin-meta-draft";
+import {
+  RANK_PRESETS,
+  metaPlayerDeckRename,
+  metaPlayerOverlayFields,
+  metaPlayerOverlayList,
+  metaPlayerRank,
+  metaPlayerRecordPart,
+  metaPlayerToDraft,
+  countDeckRowsAndCopies,
+  validateMetaPlayerDraft,
+} from "@/features/admin/lib/admin-meta-draft";
+import { CardSearchDropdown } from "@/features/cards/components/card-search-dropdown";
+import { cardSearchLeading } from "@/features/cards/components/printing-option-content";
+import { useCards } from "@/features/cards/hooks/use-cards";
+import { useCatalogCardSearch } from "@/features/cards/hooks/use-catalog-card-search";
+import type { ImportedDeckCard } from "@/features/decks/lib/deck-import-cards";
+import { importOverflowMessage, mergeMatchedEntries } from "@/features/decks/lib/deck-import-cards";
+import type { DeckMatchedEntry } from "@/features/decks/lib/deck-import-matcher";
+import { matchDeckEntries } from "@/features/decks/lib/deck-import-matcher";
+import { parseDeckImportAuto } from "@/features/decks/lib/deck-import-parsers";
+import { useDeckFormatList, useZoneOrder } from "@/hooks/use-enums";
+import { errorText } from "@/lib/error-text";
+import { runReportedMutation } from "@/lib/run-reported-mutation";
+
+function sourceLabel(entry: DeckMatchedEntry): string {
+  return entry.entry.cardName ?? entry.entry.shortCode ?? "(unnamed line)";
+}
+
+interface ParseResult {
+  cards: ImportedDeckCard[];
+  needsReview: { source: string; matched: string }[];
+  unresolved: string[];
+  warnings: string[];
+  detected: string;
+}
+
+const DETECTED_LABELS: Record<string, string> = {
+  piltover: "deck code",
+  text: "text list",
+  tts: "TTS string",
+};
+
+const LIST_STATUS_LABELS: Record<MetaListStatus, string> = {
+  none: "No list (standings only)",
+  partial: "Partial list (main deck complete)",
+  full: "Full list",
+};
+
+const isLegend = (card: Card) => card.types.includes(WellKnown.cardType.LEGEND);
+const isChampionUnit = (card: Card) =>
+  card.types.includes(WellKnown.cardType.UNIT) &&
+  card.superTypes.includes(WellKnown.superType.CHAMPION);
+
+function PlayerCardPicker({
+  label,
+  hint,
+  placeholder,
+  filter,
+  cardsById,
+  cardId,
+  onPick,
+}: {
+  label: string;
+  hint?: string;
+  placeholder: string;
+  filter: (card: Card) => boolean;
+  cardsById: Record<string, Card>;
+  cardId: string | null;
+  onPick: (cardId: string | null) => void;
+}) {
+  const inputId = useId();
+  const [search, setSearch] = useState("");
+  const [debouncedSearch] = useDebouncedValue(search, { wait: 150 });
+  const results = useCatalogCardSearch(debouncedSearch, filter, cardSearchLeading);
+
+  const picked = cardId === null ? undefined : cardsById[cardId];
+
+  if (picked) {
+    return (
+      <Field>
+        <FieldTitle>{label}</FieldTitle>
+        <div className="flex items-center gap-1">
+          <span className="truncate font-medium">{legendDisplayName(picked)}</span>
+          <Button
+            variant="ghost"
+            size="xs"
+            aria-label={`Clear ${label}`}
+            onClick={() => onPick(null)}
+          >
+            <XIcon />
+          </Button>
+        </div>
+      </Field>
+    );
+  }
+
+  return (
+    <Field>
+      <FieldLabel htmlFor={inputId}>{label}</FieldLabel>
+      <CardSearchDropdown
+        id={inputId}
+        results={results}
+        onSearch={setSearch}
+        onSelect={onPick}
+        placeholder={placeholder}
+        className="w-full"
+      />
+      {hint && <FieldDescription>{hint}</FieldDescription>}
+    </Field>
+  );
+}
+
+interface MetaPlayerDialogProps {
+  eventId: string;
+  eventFormat: string;
+  player?: AdminMetaPlayer;
+  onClose: () => void;
+}
+
+/** A decklist's cards come from the same paste-and-match pipeline as /decks/import. */
+export function MetaPlayerDialog({ eventId, eventFormat, player, onClose }: MetaPlayerDialogProps) {
+  const { allPrintings, cardsById } = useCards();
+  const { formats } = useDeckFormatList();
+  const { zoneOrder, zoneLabels } = useZoneOrder();
+  const createPlayer = useCreateMetaPlayer();
+  const writeOverlay = useWritePlayerOverlayFields();
+  const renameDeck = useRenamePlayerDeck();
+
+  const [draft, setDraft] = useState<MetaPlayerDraft>(() =>
+    player
+      ? metaPlayerToDraft(player, eventFormat)
+      : {
+          playerName: "",
+          rank: "1",
+          rankIsTier: false,
+          wins: "",
+          losses: "",
+          draws: "",
+          legendCardId: null,
+          championCardId: null,
+          listStatus: "none",
+          deckName: "",
+          deckFormat: eventFormat,
+        },
+  );
+  const [rawText, setRawText] = useState("");
+  const [parsed, setParsed] = useState<ParseResult | null>(null);
+  const [formError, setFormError] = useState("");
+
+  const isPending = createPlayer.isPending || writeOverlay.isPending || renameDeck.isPending;
+  const wantsList = draft.listStatus !== "none";
+  const hasStoredList = player !== undefined && player.listStatus !== "none";
+
+  function set<TKey extends keyof MetaPlayerDraft>(key: TKey, value: MetaPlayerDraft[TKey]) {
+    setDraft((prev) => ({ ...prev, [key]: value }));
+  }
+
+  function handleParse() {
+    const text = rawText.trim();
+    if (text.length === 0) {
+      return;
+    }
+    const { format: detected, entries, warnings } = parseDeckImportAuto(text);
+    const matched = matchDeckEntries(entries, allPrintings);
+    const needsReview: { source: string; matched: string }[] = [];
+    const unresolved: string[] = [];
+    for (const entry of matched) {
+      const resolved = entry.resolvedCard;
+      if (!resolved) {
+        unresolved.push(sourceLabel(entry));
+        continue;
+      }
+      if (entry.status === "needs-review") {
+        needsReview.push({ source: sourceLabel(entry), matched: resolved.displayName });
+      }
+    }
+    setFormError("");
+    const { cards, overflow } = mergeMatchedEntries(matched);
+    const overflowNotice = importOverflowMessage(overflow);
+    setParsed({
+      cards,
+      needsReview,
+      unresolved,
+      warnings: overflowNotice ? [...warnings, overflowNotice] : warnings,
+      detected: DETECTED_LABELS[detected] ?? detected,
+    });
+  }
+
+  /**
+   * Claims only what moved. A rename with no new list is its own call: the
+   * deck name is a durable write, not a claim.
+   */
+  async function saveEdit(current: AdminMetaPlayer, cards: ImportedDeckCard[]): Promise<void> {
+    const fields = metaPlayerOverlayFields(current, draft);
+    const list = metaPlayerOverlayList(current, draft, cards);
+    if (Object.keys(fields).length > 0 || list !== undefined) {
+      await writeOverlay.mutateAsync({ id: current.id, fields, list });
+    }
+    const deckName = metaPlayerDeckRename(current, draft, cards);
+    if (deckName !== null) {
+      await renameDeck.mutateAsync({ id: current.id, eventId, name: deckName });
+    }
+  }
+
+  async function handleSubmit() {
+    const problem = validateMetaPlayerDraft(draft);
+    if (problem) {
+      setFormError(problem);
+      return;
+    }
+    const rank = metaPlayerRank(draft.rank);
+    if (rank === null) {
+      setFormError("Finish must be a positive whole number");
+      return;
+    }
+
+    const cards = parsed?.cards ?? [];
+    if (wantsList && cards.length === 0 && !hasStoredList) {
+      setFormError("Paste a decklist and parse it, or file this player with no list.");
+      return;
+    }
+
+    // Creating still writes the whole row: there is nothing there yet to leave
+    // alone.
+    const save: () => Promise<unknown> = player
+      ? () => saveEdit(player, cards)
+      : () =>
+          createPlayer.mutateAsync({
+            eventId,
+            playerName: draft.playerName.trim(),
+            rank,
+            rankIsTier: draft.rankIsTier,
+            wins: metaPlayerRecordPart(draft.wins),
+            losses: metaPlayerRecordPart(draft.losses),
+            draws: metaPlayerRecordPart(draft.draws),
+            legendCardId: draft.legendCardId,
+            championCardId: draft.championCardId,
+            list:
+              wantsList && cards.length > 0
+                ? {
+                    name: draft.deckName.trim(),
+                    format: draft.deckFormat.trim(),
+                    cards,
+                    listStatus: draft.listStatus === "partial" ? "partial" : "full",
+                  }
+                : null,
+          });
+
+    const successMessage = player
+      ? `Updated ${draft.playerName.trim()}`
+      : `Filed ${draft.playerName.trim()}`;
+    setFormError("");
+    const saved = await runReportedMutation(save, (error) =>
+      setFormError(errorText(error, "Save failed")),
+    );
+    if (saved) {
+      toast.success(successMessage);
+      onClose();
+    }
+  }
+
+  const summary = parsed ? countDeckRowsAndCopies(parsed.cards) : null;
+  const copiesByZone = new Map<DeckZone, number>();
+  for (const card of parsed?.cards ?? []) {
+    copiesByZone.set(card.zone, (copiesByZone.get(card.zone) ?? 0) + card.quantity);
+  }
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="sm:max-w-2xl">
+        <DialogForm onSubmit={() => void handleSubmit()}>
+          <DialogHeader>
+            <DialogTitle>{player ? "Edit standings row" : "Add a player"}</DialogTitle>
+            <DialogDescription>
+              Who played and how they finished. A decklist is optional.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field>
+              <FieldLabel htmlFor="meta-player-name">Player</FieldLabel>
+              <Input
+                id="meta-player-name"
+                value={draft.playerName}
+                onChange={(e) => set("playerName", e.target.value)}
+                placeholder="Player's name"
+              />
+            </Field>
+
+            <Field>
+              <FieldLabel htmlFor="meta-player-wins">Record</FieldLabel>
+              <div className="flex items-center gap-2">
+                <Input
+                  id="meta-player-wins"
+                  value={draft.wins}
+                  inputMode="numeric"
+                  aria-label="Wins"
+                  placeholder="W"
+                  className="w-16"
+                  onChange={(e) => set("wins", e.target.value)}
+                />
+                <Input
+                  value={draft.losses}
+                  inputMode="numeric"
+                  aria-label="Losses"
+                  placeholder="L"
+                  className="w-16"
+                  onChange={(e) => set("losses", e.target.value)}
+                />
+                <Input
+                  value={draft.draws}
+                  inputMode="numeric"
+                  aria-label="Draws"
+                  placeholder="D"
+                  className="w-16"
+                  onChange={(e) => set("draws", e.target.value)}
+                />
+              </div>
+            </Field>
+
+            <Field className="sm:col-span-2">
+              <FieldLabel htmlFor="meta-player-rank">Finish</FieldLabel>
+              <div className="flex flex-wrap items-center gap-2">
+                <Input
+                  id="meta-player-rank"
+                  value={draft.rank}
+                  inputMode="numeric"
+                  onChange={(e) => set("rank", e.target.value)}
+                  className="w-24"
+                />
+                {RANK_PRESETS.map((rank) => (
+                  <Button
+                    key={rank}
+                    variant={draft.rank === String(rank) ? "default" : "outline"}
+                    size="xs"
+                    onClick={() => set("rank", String(rank))}
+                  >
+                    {formatRankEnglish(rank, draft.rankIsTier)}
+                  </Button>
+                ))}
+              </div>
+              <Field orientation="horizontal">
+                <Checkbox
+                  id="meta-player-rank-is-tier"
+                  checked={draft.rankIsTier}
+                  onCheckedChange={(checked) => set("rankIsTier", checked === true)}
+                />
+                <FieldLabel htmlFor="meta-player-rank-is-tier" className="font-normal">
+                  The source only published a bracket, so print it as T{draft.rank || "8"}
+                </FieldLabel>
+              </Field>
+            </Field>
+
+            <PlayerCardPicker
+              label="Legend"
+              hint={wantsList ? "A parsed decklist fills this from its legend zone." : undefined}
+              placeholder="Search legends…"
+              filter={isLegend}
+              cardsById={cardsById}
+              cardId={draft.legendCardId}
+              onPick={(cardId) => set("legendCardId", cardId)}
+            />
+            <PlayerCardPicker
+              label="Champion"
+              placeholder="Search champion units…"
+              filter={isChampionUnit}
+              cardsById={cardsById}
+              cardId={draft.championCardId}
+              onPick={(cardId) => set("championCardId", cardId)}
+            />
+
+            <Field>
+              <FieldLabel htmlFor="meta-player-status">Decklist status</FieldLabel>
+              <SimpleSelect
+                id="meta-player-status"
+                items={META_LIST_STATUSES.map((status) => ({
+                  value: status,
+                  label: LIST_STATUS_LABELS[status],
+                }))}
+                value={draft.listStatus}
+                onChange={(value) => set("listStatus", value)}
+                className="w-full"
+              />
+              {hasStoredList && !wantsList && (
+                <FieldDescription>
+                  Saving removes the archived deck and its permalink, and keeps it removed even if a
+                  source publishes the list again.
+                </FieldDescription>
+              )}
+            </Field>
+
+            {wantsList && (
+              <Field>
+                <FieldLabel htmlFor="meta-player-deck-name">Deck name</FieldLabel>
+                <Input
+                  id="meta-player-deck-name"
+                  value={draft.deckName}
+                  onChange={(e) => set("deckName", e.target.value)}
+                  placeholder="Yasuo Aggro"
+                />
+              </Field>
+            )}
+
+            {wantsList && player === undefined && (
+              <Field>
+                <FieldLabel htmlFor="meta-player-deck-format">Format</FieldLabel>
+                <SimpleSelect
+                  id="meta-player-deck-format"
+                  items={formats.map((format) => ({ value: format.slug, label: format.label }))}
+                  value={draft.deckFormat}
+                  onChange={(value) => set("deckFormat", value)}
+                  className="w-full"
+                />
+              </Field>
+            )}
+          </div>
+
+          {wantsList && (
+            <Field>
+              <FieldLabel htmlFor="meta-player-list">Decklist</FieldLabel>
+              <Textarea
+                id="meta-player-list"
+                value={rawText}
+                onChange={(e) => {
+                  setRawText(e.target.value);
+                  setParsed(null);
+                }}
+                placeholder={
+                  hasStoredList
+                    ? "Paste a replacement list, or leave empty to keep the stored cards…"
+                    : "Paste a deck code, a text list, or a TTS string…"
+                }
+                className="min-h-32 font-mono text-base md:text-xs"
+              />
+              <div>
+                <Button
+                  variant="outline"
+                  onClick={handleParse}
+                  disabled={rawText.trim().length === 0}
+                >
+                  Parse list
+                </Button>
+              </div>
+            </Field>
+          )}
+
+          {wantsList && parsed && summary && (
+            <>
+              <div className="space-y-2 rounded-md border p-3 text-sm">
+                <p>
+                  Read as a {parsed.detected}:{" "}
+                  <span className="font-medium">
+                    {summary.copies} {pluralize(summary.copies, "copy", "copies")}
+                  </span>{" "}
+                  across {summary.rows} {pluralize(summary.rows, "row")}.
+                </p>
+                <p className="text-muted-foreground">
+                  {zoneOrder
+                    .filter((zone) => copiesByZone.has(zone))
+                    .map((zone) => `${enumLabel(zoneLabels, zone)}: ${copiesByZone.get(zone)}`)
+                    .join(" · ")}
+                </p>
+              </div>
+              {parsed.needsReview.length > 0 && (
+                <Alert variant="warning">
+                  <AlertTitle>Matched by a close name, check these</AlertTitle>
+                  <AlertDescription>
+                    <ul className="list-inside list-disc">
+                      {parsed.needsReview.map((entry) => (
+                        <li key={`${entry.source}-${entry.matched}`}>
+                          {entry.source} → {entry.matched}
+                        </li>
+                      ))}
+                    </ul>
+                  </AlertDescription>
+                </Alert>
+              )}
+              {(parsed.unresolved.length > 0 || parsed.warnings.length > 0) && (
+                <Alert variant="destructive">
+                  <AlertDescription>
+                    {parsed.unresolved.length > 0 && (
+                      <>
+                        <p>
+                          {parsed.unresolved.length} {pluralize(parsed.unresolved.length, "line")}{" "}
+                          matched no card and will be dropped:
+                        </p>
+                        <ul className="list-inside list-disc">
+                          {parsed.unresolved.map((line) => (
+                            <li key={line}>{line}</li>
+                          ))}
+                        </ul>
+                      </>
+                    )}
+                    {parsed.warnings.map((warning) => (
+                      <p key={warning}>{warning}</p>
+                    ))}
+                  </AlertDescription>
+                </Alert>
+              )}
+            </>
+          )}
+
+          {formError && (
+            <Alert variant="destructive">
+              <AlertDescription>{formError}</AlertDescription>
+            </Alert>
+          )}
+
+          <DialogFooter>
+            <DialogCancel />
+            <Button type="submit" pending={isPending}>
+              {player ? "Save" : "Add player"}
+            </Button>
+          </DialogFooter>
+        </DialogForm>
+      </DialogContent>
+    </Dialog>
+  );
+}

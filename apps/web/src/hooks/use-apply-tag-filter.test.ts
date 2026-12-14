@@ -1,0 +1,83 @@
+// 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+import { renderHook, act } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { createElement } from "react";
+import { describe, expect, it, beforeEach, vi } from "vitest";
+
+const mockNavigate = vi.fn();
+
+vi.mock("@tanstack/react-router", () => ({
+  useRouter: () => ({
+    navigate: mockNavigate,
+  }),
+}));
+
+import { FilterSearchProvider } from "@/features/cards/hooks/use-filter-search";
+
+import { useApplyTagFilter } from "./use-apply-tag-filter";
+
+let mockSearch: Record<string, unknown> = {};
+
+function wrapper({ children }: { children: ReactNode }) {
+  return createElement(FilterSearchProvider, { value: mockSearch }, children);
+}
+
+function lastNavigateSearch(): Record<string, unknown> {
+  const call = mockNavigate.mock.calls.at(-1)?.[0];
+  const search = call?.search;
+  if (typeof search === "function") {
+    return search(mockSearch) as Record<string, unknown>;
+  }
+  return search ?? {};
+}
+
+describe("useApplyTagFilter", () => {
+  beforeEach(() => {
+    mockSearch = {};
+    mockNavigate.mockClear();
+  });
+
+  it("returns null outside a FilterSearchProvider", () => {
+    const { result } = renderHook(() => useApplyTagFilter());
+    expect(result.current).toBeNull();
+  });
+
+  it("adds the tag to an empty tags filter", () => {
+    const { result } = renderHook(() => useApplyTagFilter(), { wrapper });
+
+    act(() => result.current?.("Mount Targon"));
+
+    expect(lastNavigateSearch()).toMatchObject({ tags: ["Mount Targon"] });
+  });
+
+  it("appends to an existing tags selection", () => {
+    mockSearch = { tags: ["Ionia"] };
+    const { result } = renderHook(() => useApplyTagFilter(), { wrapper });
+
+    act(() => result.current?.("Poro"));
+
+    expect(lastNavigateSearch()).toMatchObject({ tags: ["Ionia", "Poro"] });
+  });
+
+  it("does not duplicate an already-selected tag", () => {
+    mockSearch = { tags: ["Poro"] };
+    const { result } = renderHook(() => useApplyTagFilter(), { wrapper });
+
+    act(() => result.current?.("Poro"));
+
+    expect(lastNavigateSearch()).toMatchObject({ tags: ["Poro"] });
+  });
+
+  it("preserves unrelated search params", () => {
+    mockSearch = { sets: ["RB1"], search: "dragon" };
+    const { result } = renderHook(() => useApplyTagFilter(), { wrapper });
+
+    act(() => result.current?.("Fae"));
+
+    expect(lastNavigateSearch()).toMatchObject({
+      sets: ["RB1"],
+      search: "dragon",
+      tags: ["Fae"],
+    });
+  });
+});

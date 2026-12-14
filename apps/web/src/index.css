@@ -1,0 +1,1804 @@
+/* free signals: https://194-242-56-10.sslip.io/m/gh */
+@import "tailwindcss" source("./");
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/hanken-grotesk";
+@import "@fontsource-variable/hanken-grotesk/wght-italic.css";
+@import "@fontsource-variable/roboto-condensed";
+@import "@fontsource-variable/roboto-condensed/wght-italic.css";
+@import "@fontsource/kanit/600.css";
+@import "@fontsource/kanit/400-italic.css";
+@import "@fontsource/roboto/600.css";
+@import "@fontsource/chakra-petch/500.css";
+@import "@fontsource/chakra-petch/600.css";
+@import "@fontsource/chakra-petch/700.css";
+@plugin "@tailwindcss/typography";
+
+@custom-variant dark (&:is(.dark *));
+@custom-variant @wide (@container (width >= 107.5rem));
+
+html,
+body {
+  /* No `overscroll-behavior-y: none` here on purpose: it also kills the
+   * browser's native pull-to-refresh, which users kept reaching for. The
+   * rubber-band bounce it suppressed is a much smaller cost. */
+  /* Disable browser scroll anchoring on the window scroll root. Every card
+   * surface is window-virtualized (useWindowVirtualizer), and the browser's
+   * automatic scroll adjustment fights the virtualizer's own position
+   * management as rows mount/unmount and resolve from estimated to measured
+   * height, causing scroll jumps. See TanStack/virtual#736 (piecyk). */
+  overflow-anchor: none;
+}
+
+body,
+.prose {
+  font-size: 1.05rem;
+}
+@media (min-width: 40rem) {
+  body,
+  .prose {
+    font-size: 15px;
+  }
+}
+
+/* Horizontal page gutter behind px-safe and its siblings. Steps up with the
+   viewport so the frame around the page always exceeds a Card's 16px padding. */
+:root {
+  --page-gutter: 0.75rem;
+}
+@media (min-width: 40rem) {
+  :root {
+    --page-gutter: 1.5rem;
+  }
+}
+@media (min-width: 64rem) {
+  :root {
+    --page-gutter: 2rem;
+  }
+}
+
+:root {
+  --control-h: 2rem;
+  --control-h-sm: 1.75rem;
+}
+@media (pointer: coarse) {
+  :root {
+    --control-h: 2.75rem;
+    --control-h-sm: 2.25rem;
+  }
+}
+
+:root {
+  --board-card-w: 5.5rem;
+}
+@media (min-width: 40rem) {
+  :root {
+    --board-card-w: 7rem;
+  }
+}
+
+/* Interior gap beside a persistent sidebar. The resolved gutters are
+   variables so a sidebar column can narrow the gutter every utility below reads. */
+:root {
+  --sidebar-gap: 1rem;
+  --gutter-left: max(var(--page-gutter), env(safe-area-inset-left, 0px));
+  --gutter-right: max(var(--page-gutter), env(safe-area-inset-right, 0px));
+}
+
+html {
+  scroll-padding-top: calc(var(--header-height) + 0.5rem);
+}
+
+/*
+ * Theme variables live on two orthogonal axes:
+ *  - Scheme:  light (`:root`) vs dark (`.dark`)
+ *  - Palette: `data-palette="<name>"` on <html>
+ *
+ * The bare `:root` and `.dark` blocks are the "default" palette: they
+ * apply when `data-palette` is "default" or missing. To add a new palette
+ * "X", write a `:root[data-palette="X"]` block for the light vars and a
+ * `.dark[data-palette="X"]` block for the dark ones. Both selectors have
+ * specificity (0,2,0), so they win over the bare-default blocks. Each new
+ * palette block must redeclare every variable it cares about — there is
+ * no per-variable fallback chain across palettes.
+ */
+
+/* Default palette — light scheme. Warm parchment surface, deep-gold
+   primary, deep-teal accent. */
+:root {
+  /* Sharpened from the shadcn-default 0.625rem: tighter corners across every
+     control, part of the app's angular shape language (see the corner-cut on
+     the hero CTAs and the top-bar primary button). */
+  --radius: 0.375rem;
+  --background: oklch(0.97 0.012 85);
+  --foreground: oklch(0.2 0.02 260);
+  --card: oklch(0.99 0.008 85);
+  --card-foreground: oklch(0.2 0.02 260);
+  --popover: oklch(0.99 0.008 85);
+  --popover-foreground: oklch(0.2 0.02 260);
+  --primary: oklch(0.38 0.05 195);
+  --primary-foreground: oklch(0.97 0.012 85);
+  --secondary: oklch(0.92 0.015 85);
+  --secondary-foreground: oklch(0.2 0.02 260);
+  --muted: oklch(0.93 0.012 85);
+  --muted-foreground: oklch(0.45 0.01 260);
+  --accent: oklch(0.38 0.05 195);
+  --accent-foreground: oklch(0.97 0.012 85);
+  --destructive: oklch(0.5 0.18 25);
+  --destructive-foreground: oklch(0.97 0.012 85);
+  --destructive-soft: oklch(0.5 0.18 25 / 0.1);
+  --success: oklch(0.48 0.12 155);
+  --success-foreground: oklch(0.97 0.012 85);
+  --success-soft: oklch(0.48 0.12 155 / 0.12);
+  --warning: oklch(0.52 0.13 62);
+  --warning-foreground: oklch(0.97 0.012 85);
+  --warning-soft: oklch(0.62 0.15 62 / 0.14);
+  --info: oklch(0.5 0.11 235);
+  --info-foreground: oklch(0.97 0.012 85);
+  --info-soft: oklch(0.5 0.11 235 / 0.12);
+  --violet: oklch(0.5 0.16 300);
+  --violet-foreground: oklch(0.97 0.012 85);
+  --violet-soft: oklch(0.5 0.16 300 / 0.14);
+  --border: oklch(0.82 0.03 75);
+  --border-accent: oklch(0.55 0.1 75);
+  /* Gold for marks drawn on card art. Art is dark under every scheme and
+     palette, so this one does not follow them. */
+  --gilt: oklch(0.78 0.11 82);
+  --card-edge: oklch(0.82 0.03 75);
+  /* The table surface keeps one look under every scheme. */
+  --board-felt: oklch(0.32 0.04 195);
+  --board-felt-edge: oklch(0.22 0.03 195);
+  --input: oklch(0.82 0.03 75);
+  --ring: oklch(0.55 0.1 75);
+  --chart-1: oklch(0.55 0.1 75);
+  --chart-2: oklch(0.38 0.05 195);
+  --chart-3: oklch(0.45 0.01 260);
+  --chart-4: oklch(0.5 0.18 25);
+  --chart-5: oklch(0.65 0.08 75);
+  --sidebar: oklch(0.94 0.015 85);
+  --sidebar-foreground: oklch(0.2 0.02 260);
+  --sidebar-primary: oklch(0.55 0.1 75);
+  --sidebar-primary-foreground: oklch(0.97 0.012 85);
+  --sidebar-accent: oklch(0.92 0.015 85);
+  --sidebar-accent-foreground: oklch(0.2 0.02 260);
+  --sidebar-border: oklch(0.82 0.03 75);
+  --sidebar-ring: oklch(0.55 0.1 75);
+  --hero-glow: radial-gradient(
+    ellipse 60% 50% at 50% 0%,
+    oklch(0.38 0.05 195 / 0.08) 0%,
+    transparent 70%
+  );
+}
+
+/* Default palette — dark scheme. Navy ground, warm-amber primary, teal
+   accent. Every surface, border and text token carries the ground's hue at a
+   low chroma; a neutral (chroma 0) value here reads as a gray slab on navy. */
+.dark {
+  --background: oklch(0.16 0.025 260);
+  --foreground: oklch(0.95 0.006 260);
+  --card: oklch(0.21 0.018 260);
+  --card-foreground: oklch(0.95 0.006 260);
+  --popover: oklch(0.24 0.018 260);
+  --popover-foreground: oklch(0.95 0.006 260);
+  --primary: oklch(0.74 0.09 80);
+  --primary-foreground: oklch(0.22 0.05 80);
+  --secondary: oklch(0.33 0.018 260);
+  --secondary-foreground: oklch(0.95 0.006 260);
+  --muted: oklch(0.29 0.018 260);
+  --muted-foreground: oklch(0.7 0.014 260);
+  --accent: oklch(0.74 0.09 80);
+  --accent-foreground: oklch(0.22 0.05 80);
+  --destructive: oklch(0.55 0.2 18);
+  --destructive-foreground: oklch(0.97 0.006 260);
+  --destructive-soft: oklch(0.55 0.2 18 / 0.2);
+  --success: oklch(0.74 0.14 155);
+  --success-foreground: oklch(0.22 0.06 155);
+  --success-soft: oklch(0.74 0.14 155 / 0.18);
+  --warning: oklch(0.72 0.15 55);
+  --warning-foreground: oklch(0.22 0.06 55);
+  --warning-soft: oklch(0.72 0.15 55 / 0.18);
+  --info: oklch(0.74 0.11 235);
+  --info-foreground: oklch(0.22 0.06 235);
+  --info-soft: oklch(0.74 0.11 235 / 0.18);
+  --violet: oklch(0.72 0.15 300);
+  --violet-foreground: oklch(0.22 0.07 300);
+  --violet-soft: oklch(0.72 0.15 300 / 0.2);
+  --border: oklch(0.37 0.02 260);
+  --border-accent: oklch(0.55 0.08 80);
+  --card-edge: oklch(0.32 0.05 75);
+  --input: oklch(0.4 0.02 260);
+  --ring: oklch(0.74 0.09 80);
+  --chart-1: oklch(0.74 0.09 80);
+  --chart-2: oklch(0.55 0.06 195);
+  --chart-3: oklch(0.7 0.014 260);
+  --chart-4: oklch(0.55 0.2 18);
+  --chart-5: oklch(0.46 0.08 75);
+  --sidebar: oklch(0.13 0.025 260);
+  --sidebar-foreground: oklch(0.95 0.006 260);
+  --sidebar-primary: oklch(0.74 0.09 80);
+  --sidebar-primary-foreground: oklch(0.22 0.05 80);
+  --sidebar-accent: oklch(0.22 0.018 260);
+  --sidebar-accent-foreground: oklch(0.95 0.006 260);
+  --sidebar-border: oklch(0.37 0.02 260);
+  --sidebar-ring: oklch(0.74 0.09 80);
+  --hero-glow: radial-gradient(
+    ellipse 60% 50% at 50% 0%,
+    oklch(0.6 0.1 185 / 0.18) 0%,
+    transparent 70%
+  );
+}
+
+/* Minimal palette — light scheme. Neutral shadcn baseline with the
+   original teal primary. */
+:root[data-palette="minimal"] {
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.145 0 0);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.145 0 0);
+  --primary: oklch(0.6 0.1 185);
+  --primary-foreground: oklch(0.98 0.01 181);
+  --secondary: oklch(0.967 0.001 286.375);
+  --secondary-foreground: oklch(0.21 0.006 285.885);
+  --muted: oklch(0.97 0 0);
+  --muted-foreground: oklch(0.556 0 0);
+  --accent: oklch(0.97 0 0);
+  --accent-foreground: oklch(0.205 0 0);
+  --destructive: oklch(0.58 0.22 27);
+  --destructive-foreground: oklch(1 0 0);
+  --destructive-soft: oklch(0.58 0.22 27 / 0.1);
+  --success: oklch(0.48 0.12 155);
+  --success-foreground: oklch(1 0 0);
+  --success-soft: oklch(0.48 0.12 155 / 0.12);
+  --warning: oklch(0.52 0.13 62);
+  --warning-foreground: oklch(1 0 0);
+  --warning-soft: oklch(0.62 0.15 62 / 0.14);
+  --info: oklch(0.5 0.11 235);
+  --info-foreground: oklch(1 0 0);
+  --info-soft: oklch(0.5 0.11 235 / 0.12);
+  --violet: oklch(0.5 0.16 300);
+  --violet-foreground: oklch(1 0 0);
+  --violet-soft: oklch(0.5 0.16 300 / 0.14);
+  --border: oklch(0.922 0 0);
+  --border-accent: oklch(0.55 0.08 80);
+  --card-edge: oklch(0.922 0 0);
+  --input: oklch(0.922 0 0);
+  --ring: oklch(0.708 0 0);
+  --chart-1: oklch(0.85 0.13 181);
+  --chart-2: oklch(0.78 0.13 182);
+  --chart-3: oklch(0.7 0.12 183);
+  --chart-4: oklch(0.6 0.1 185);
+  --chart-5: oklch(0.51 0.09 186);
+  --sidebar: oklch(0.985 0 0);
+  --sidebar-foreground: oklch(0.145 0 0);
+  --sidebar-primary: oklch(0.6 0.1 185);
+  --sidebar-primary-foreground: oklch(0.98 0.01 181);
+  --sidebar-accent: oklch(0.93 0 0);
+  --sidebar-accent-foreground: oklch(0.205 0 0);
+  --sidebar-border: oklch(0.922 0 0);
+  --sidebar-ring: oklch(0.708 0 0);
+  --background: oklch(0.975 0 0);
+  --foreground: oklch(0.145 0 0);
+  --hero-glow: radial-gradient(
+    ellipse 60% 50% at 50% 0%,
+    oklch(0.6 0.1 185 / 0.1) 0%,
+    transparent 70%
+  );
+}
+
+/* Minimal palette — dark scheme. */
+.dark[data-palette="minimal"] {
+  --background: oklch(0.145 0 0);
+  --foreground: oklch(0.985 0 0);
+  --card: oklch(0.205 0 0);
+  --card-foreground: oklch(0.985 0 0);
+  --popover: oklch(0.205 0 0);
+  --popover-foreground: oklch(0.985 0 0);
+  --primary: oklch(0.7 0.12 183);
+  --primary-foreground: oklch(0.28 0.04 193);
+  --secondary: oklch(0.274 0.006 286.033);
+  --secondary-foreground: oklch(0.985 0 0);
+  --muted: oklch(0.269 0 0);
+  --muted-foreground: oklch(0.708 0 0);
+  --accent: oklch(0.371 0 0);
+  --accent-foreground: oklch(0.985 0 0);
+  --destructive: oklch(0.704 0.191 22.216);
+  --destructive-foreground: oklch(0.145 0 0);
+  --destructive-soft: oklch(0.704 0.191 22.216 / 0.2);
+  --success: oklch(0.74 0.14 155);
+  --success-foreground: oklch(0.22 0.06 155);
+  --success-soft: oklch(0.74 0.14 155 / 0.18);
+  --warning: oklch(0.72 0.15 55);
+  --warning-foreground: oklch(0.22 0.06 55);
+  --warning-soft: oklch(0.72 0.15 55 / 0.18);
+  --info: oklch(0.74 0.11 235);
+  --info-foreground: oklch(0.22 0.06 235);
+  --info-soft: oklch(0.74 0.11 235 / 0.18);
+  --violet: oklch(0.72 0.15 300);
+  --violet-foreground: oklch(0.22 0.07 300);
+  --violet-soft: oklch(0.72 0.15 300 / 0.2);
+  --border: oklch(1 0 0 / 10%);
+  --border-accent: oklch(0.55 0.08 80);
+  --card-edge: oklch(0.23 0 0);
+  --input: oklch(1 0 0 / 15%);
+  --ring: oklch(0.556 0 0);
+  --chart-1: oklch(0.85 0.13 181);
+  --chart-2: oklch(0.78 0.13 182);
+  --chart-3: oklch(0.7 0.12 183);
+  --chart-4: oklch(0.6 0.1 185);
+  --chart-5: oklch(0.51 0.09 186);
+  --sidebar: oklch(0.205 0 0);
+  --sidebar-foreground: oklch(0.985 0 0);
+  --sidebar-primary: oklch(0.78 0.13 182);
+  --sidebar-primary-foreground: oklch(0.28 0.04 193);
+  --sidebar-accent: oklch(0.32 0 0);
+  --sidebar-accent-foreground: oklch(0.985 0 0);
+  --sidebar-border: oklch(1 0 0 / 10%);
+  --sidebar-ring: oklch(0.556 0 0);
+  --hero-glow: radial-gradient(
+    ellipse 60% 50% at 50% 0%,
+    oklch(0.6 0.1 185 / 0.18) 0%,
+    transparent 70%
+  );
+}
+
+@theme inline {
+  --font-sans: "Hanken Grotesk Variable", sans-serif;
+  /* Used on the placeholder/designer card face so generated cards read like
+   * printed Riftbound cards. The title opts out to --font-display and the
+   * energy/might numbers to --font-numeric. See card-placeholder-image.tsx. */
+  --font-card: "Roboto Condensed Variable", sans-serif;
+  /* The title (card name) on the placeholder/designer card face. Kanit 600 is
+   * a stand-in for Arpona Bold, the licensed Riftbound display face we can't
+   * redistribute. See card-placeholder-image.tsx. */
+  --font-display: "Kanit", sans-serif;
+  /* Energy and might stat numbers on the placeholder/designer card face. */
+  --font-numeric: "Roboto", sans-serif;
+  /* App-chrome display face (wordmark, page titles, big numbers). Distinct
+   * from --font-display, which is reserved for the printed card face. Chakra
+   * Petch's squared terminals echo the angular corner-cut CTA motif. */
+  --font-heading: "Chakra Petch", sans-serif;
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-soft: var(--destructive-soft);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-success-soft: var(--success-soft);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-warning-soft: var(--warning-soft);
+  --color-info: var(--info);
+  --color-info-foreground: var(--info-foreground);
+  --color-info-soft: var(--info-soft);
+  --color-violet: var(--violet);
+  --color-violet-soft: var(--violet-soft);
+  --color-violet-foreground: var(--violet-foreground);
+  --color-border: var(--border);
+  --color-border-accent: var(--border-accent);
+  --color-card-edge: var(--card-edge);
+  --color-board-felt: var(--board-felt);
+  --color-board-felt-edge: var(--board-felt-edge);
+  --color-card-blank: var(--color-neutral-800);
+  --color-card-blank-shade: var(--color-neutral-900);
+  --color-card-blank-deep: var(--color-neutral-950);
+  --color-rarity-ink: var(--color-neutral-950);
+  --color-locked: var(--color-slate-400);
+  --color-gilt: var(--gilt);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --radius-2xl: calc(var(--radius) + 8px);
+  --radius-3xl: calc(var(--radius) + 12px);
+  --radius-4xl: calc(var(--radius) + 16px);
+  --radius-card: 5% / 3.6%;
+  --animate-foil-shimmer: foil-shimmer 4s ease-in-out infinite;
+  --animate-wobble: wobble 0.4s ease-in-out;
+  --animate-printing-picked: printing-picked 1.6s ease-out;
+  --animate-drift: drift var(--drift-duration, 14s) ease-in-out var(--drift-delay, 0s) infinite;
+  --animate-fly-away: fly-away 0.8s ease-in forwards;
+  --animate-fly-in: fly-in 0.8s ease-out forwards;
+  --animate-logo-spin: logo-spin 1s ease-in-out;
+  /* Marketing scanner vignette: sweep, lock, flight and the tray row the
+     flight lands in, all on one 6s round. The flight easing is the real
+     ScanFlightLayer's. */
+  --animate-scan-sweep: scan-sweep 6s linear infinite;
+  --animate-scan-lock: scan-lock 6s ease-out infinite;
+  --animate-scan-flight: scan-flight 6s cubic-bezier(0.34, 1.24, 0.64, 1) infinite;
+  --animate-scan-tray-row: scan-tray-row 6s ease-out infinite;
+  --animate-scan-count-was: scan-count-was 6s ease-out infinite;
+  --animate-scan-count-now: scan-count-now 6s ease-out infinite;
+  /* Marketing vignettes. Every before/after swap shares one 9s cycle so two
+     sections in view never beat against each other, and every base state is
+     the finished one — reduced motion drops the animation and keeps it. */
+  --animate-vignette-was: vignette-was 9s ease-in-out infinite;
+  --animate-vignette-now: vignette-now 9s ease-in-out infinite;
+  --animate-vignette-draw: vignette-draw 9s ease-out infinite;
+  --animate-vignette-type: vignette-type 12s steps(15, end) infinite;
+  --animate-vignette-reply: vignette-reply 12s ease-out infinite;
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 1rem;
+  /* Full header height including the 1px border-b. Single source of truth —
+     used in CSS for sticky offsets. On iOS standalone PWAs the header also
+     carries the top safe-area inset (it pads its blur up behind the Dynamic
+     Island), so the inset is folded in here; it resolves to 0 everywhere else.
+     JS reads the live header height via lib/header-height.ts (this calc string
+     does not resolve through getComputedStyle on an unregistered property). */
+  --header-height: calc(3.5rem + 1px + env(safe-area-inset-top, 0px));
+  --sticky-top: calc(var(--header-height) + 1rem);
+  --rules-anchor-offset: 7rem;
+  --breakpoint-wide: 107.5rem;
+  --container-max-wide: 107.5rem;
+  --breakpoint-xwide: 135rem;
+  --container-max-xwide: 135rem;
+  --breakpoint-xxwide: 160rem;
+  --container-max-xxwide: 160rem;
+  --aspect-card: 63 / 88; /* standard playing card (63×88mm) */
+  --aspect-card-landscape: 88 / 63;
+  /* /features vignettes for the deck box, variants, rules and match tracker.
+     Each vignette runs one slow loop; the call sites render the loop's opening
+     state as their base classes, so motion-reduce keeps a whole, honest UI. */
+  --animate-box-picker: box-picker 11s ease-in-out infinite;
+  --animate-box-pick-row: box-pick-row 11s ease-in-out infinite;
+  --animate-box-before: box-before 11s ease-in-out infinite;
+  --animate-box-after: box-after 11s ease-in-out infinite;
+  --animate-variant-slide: variant-slide 9s ease-in-out infinite;
+  --animate-variant-a: variant-a 9s ease-in-out infinite;
+  --animate-variant-b: variant-b 9s ease-in-out infinite;
+  --animate-variant-chip: variant-chip 9s ease-in-out infinite;
+  --animate-rules-type: rules-type 10s steps(4, end) infinite;
+  --animate-rules-placeholder: rules-placeholder 10s ease-in-out infinite;
+  --animate-rules-before: rules-before 10s ease-in-out infinite;
+  --animate-rules-after: rules-after 10s ease-in-out infinite;
+  --animate-rules-collapse: rules-collapse 10s ease-in-out infinite;
+  --animate-tracker-tap: tracker-tap 7s ease-in-out infinite;
+  --animate-tracker-before: tracker-before 7s ease-in-out infinite;
+  --animate-tracker-after: tracker-after 7s ease-in-out infinite;
+  --animate-loans-press: loans-press 9s ease-in-out infinite;
+  --animate-loans-out: loans-out 9s ease-in-out infinite;
+  --animate-loans-in: loans-in 9s ease-in-out infinite;
+  --animate-test-deal: test-deal 10s ease-out infinite;
+  --animate-test-select: test-select 10s ease-in-out infinite;
+  --animate-test-before: test-before 10s ease-in-out infinite;
+  --animate-test-after: test-after 10s ease-in-out infinite;
+  --animate-share-before: share-before 9s ease-in-out infinite;
+  --animate-share-after: share-after 9s ease-in-out infinite;
+  --animate-share-unfurl: share-unfurl 9s cubic-bezier(0.2, 0.9, 0.25, 1) infinite;
+  --animate-stage-push: stage-push 8s cubic-bezier(0.2, 0.9, 0.25, 1) infinite;
+  --animate-stage-idle: stage-idle 8s ease-in-out infinite;
+  --animate-stage-live: stage-live 8s ease-in-out infinite;
+  /* Tier list: a card flies out of the pool into the top row, then the copy it
+     left behind dims. On the 9s vignette cycle so the ranked count and the pool
+     pill, both Swaps, land on the same beat. */
+  --animate-tier-land: tier-land 9s cubic-bezier(0.2, 0.9, 0.25, 1) infinite;
+  --animate-tier-pool-dim: tier-pool-dim 9s ease-out infinite;
+  --animate-collect-fly-a: collect-fly-a 12s cubic-bezier(0.2, 0.9, 0.25, 1) infinite;
+  --animate-collect-fly-b: collect-fly-b 12s cubic-bezier(0.2, 0.9, 0.25, 1) infinite;
+  --animate-collect-drop-a: collect-drop-a 12s ease-out infinite;
+  --animate-collect-drop-b: collect-drop-b 12s ease-out infinite;
+  --animate-collect-until-a: collect-until-a 12s ease-out infinite;
+  --animate-collect-from-a: collect-from-a 12s ease-out infinite;
+  --animate-collect-until-b: collect-until-b 12s ease-out infinite;
+  --animate-collect-from-b: collect-from-b 12s ease-out infinite;
+  --animate-collect-between: collect-between 12s ease-out infinite;
+  /* Marketing lists vignette: the last copy lands on a row, its owned pill
+     fills to the wanted count, and the completed row drops off the list. */
+  --animate-lists-land: lists-land 10s ease-out infinite;
+  --animate-lists-owned-was: lists-owned-was 10s ease-out infinite;
+  --animate-lists-owned-now: lists-owned-now 10s ease-out infinite;
+  --animate-lists-row: lists-row 10s ease-in-out infinite;
+  --animate-lists-count-was: lists-count-was 10s ease-out infinite;
+  --animate-lists-count-now: lists-count-now 10s ease-out infinite;
+}
+
+@utility bg-foil {
+  background-image: linear-gradient(
+    125deg,
+    oklch(0.7 0.15 0) 0%,
+    oklch(0.75 0.15 60) 14%,
+    oklch(0.8 0.15 120) 28%,
+    oklch(0.75 0.15 180) 42%,
+    oklch(0.7 0.15 240) 57%,
+    oklch(0.75 0.15 300) 71%,
+    oklch(0.8 0.15 360) 85%,
+    oklch(0.7 0.15 60) 100%
+  );
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+    scrollbar-width: thin;
+  }
+  :root {
+    color-scheme: light;
+    scrollbar-width: auto;
+  }
+  :root,
+  .dark {
+    scrollbar-color: color-mix(in oklab, var(--muted-foreground) 50%, transparent) transparent;
+  }
+  .dark {
+    color-scheme: dark;
+  }
+  body {
+    @apply bg-background text-foreground font-sans;
+  }
+  html {
+    @apply font-sans;
+  }
+
+  @keyframes selection-flash {
+    0% {
+      opacity: 0;
+    }
+    15% {
+      opacity: 1;
+    }
+    100% {
+      opacity: 0;
+    }
+  }
+
+  @keyframes logo-spin {
+    0% {
+      transform: rotate(0deg);
+    }
+    100% {
+      transform: rotate(360deg);
+    }
+  }
+
+  /* The band is a third of the guide's height, so it clears the frame at
+     -100% and again at 300% of its own height. */
+  @keyframes scan-sweep {
+    0%,
+    4% {
+      translate: 0 -100%;
+      opacity: 0;
+    }
+    12% {
+      opacity: 1;
+    }
+    44% {
+      translate: 0 300%;
+      opacity: 1;
+    }
+    50%,
+    100% {
+      translate: 0 300%;
+      opacity: 0;
+    }
+  }
+
+  @keyframes scan-lock {
+    0%,
+    46% {
+      opacity: 0;
+    }
+    50%,
+    66% {
+      opacity: 1;
+    }
+    76%,
+    100% {
+      opacity: 0;
+    }
+  }
+
+  /* The snapshot leaves the guide rect and drops straight down into the tray,
+     shrinking to about a row's height on the way. planFlight aims at the
+     centre of the tray box, so the real card travels down the middle rather
+     than off to a corner, and like the real flight layer it is gone before it
+     gets there. */
+  @keyframes scan-flight {
+    0%,
+    50% {
+      opacity: 0;
+      translate: -50% -50%;
+      scale: 1;
+    }
+    54% {
+      opacity: 1;
+      translate: -50% -50%;
+      scale: 1;
+    }
+    64% {
+      opacity: 0.55;
+    }
+    70% {
+      opacity: 0;
+    }
+    76%,
+    100% {
+      opacity: 0;
+      translate: -50% 42%;
+      scale: 0.3;
+    }
+  }
+
+  /* The scanned row does not exist until the flight lands: it opens from zero
+     height and pushes the older rows down inside a tray of fixed height, so
+     the oldest one leaves at the bottom instead of the section resizing.
+     4.5rem is the row's own height, the h-14 art plus py-2. */
+  @keyframes scan-tray-row {
+    0%,
+    70% {
+      height: 0;
+      opacity: 0;
+    }
+    80%,
+    100% {
+      height: 4.5rem;
+      opacity: 1;
+    }
+  }
+
+  /* The session totals count the scanned card only once it has landed. */
+  @keyframes scan-count-was {
+    0%,
+    70% {
+      opacity: 1;
+    }
+    80%,
+    100% {
+      opacity: 0;
+    }
+  }
+
+  @keyframes scan-count-now {
+    0%,
+    70% {
+      opacity: 0;
+    }
+    80%,
+    100% {
+      opacity: 1;
+    }
+  }
+
+  @keyframes vignette-was {
+    0%,
+    42% {
+      opacity: 1;
+    }
+    50%,
+    100% {
+      opacity: 0;
+    }
+  }
+
+  @keyframes vignette-now {
+    0%,
+    42% {
+      opacity: 0;
+    }
+    50%,
+    100% {
+      opacity: 1;
+    }
+  }
+
+  @keyframes vignette-draw {
+    0% {
+      stroke-dashoffset: var(--vignette-draw-length);
+    }
+    46%,
+    100% {
+      stroke-dashoffset: 0;
+    }
+  }
+
+  @keyframes vignette-type {
+    0%,
+    6% {
+      clip-path: inset(0 100% 0 0);
+    }
+    30%,
+    100% {
+      clip-path: inset(0 0 0 0);
+    }
+  }
+
+  @keyframes vignette-reply {
+    0%,
+    32% {
+      opacity: 0;
+      translate: 0 8px;
+    }
+    42%,
+    100% {
+      opacity: 1;
+      translate: 0 0;
+    }
+  }
+
+  @keyframes fly-away {
+    0% {
+      transform: scale(1) translateY(0);
+      opacity: 1;
+    }
+    30% {
+      transform: scale(1.15) translateY(-10px);
+      opacity: 1;
+    }
+    100% {
+      transform: scale(0) translateY(-200px);
+      opacity: 0;
+    }
+  }
+
+  @keyframes fly-in {
+    0% {
+      transform: scale(0) translateY(-200px);
+      opacity: 0;
+    }
+    70% {
+      transform: scale(1.15) translateY(-10px);
+      opacity: 1;
+    }
+    100% {
+      transform: scale(1) translateY(0);
+      opacity: 1;
+    }
+  }
+
+  @keyframes drift {
+    0%,
+    100% {
+      translate: 0 0;
+    }
+    20% {
+      translate: 12px -8px;
+    }
+    40% {
+      translate: -6px 10px;
+    }
+    60% {
+      translate: -10px -5px;
+    }
+    80% {
+      translate: 7px -11px;
+    }
+  }
+
+  @keyframes printing-picked {
+    0%,
+    25% {
+      background-color: color-mix(in oklab, var(--primary) 30%, transparent);
+      box-shadow: 0 0 0 2px var(--primary);
+    }
+    50% {
+      background-color: color-mix(in oklab, var(--primary) 12%, transparent);
+      box-shadow: 0 0 0 1px var(--primary);
+    }
+  }
+
+  @keyframes wobble {
+    0% {
+      transform: scale(1) rotate(0deg);
+    }
+    25% {
+      transform: scale(1.1) rotate(-5deg);
+    }
+    50% {
+      transform: scale(1.05) rotate(4deg);
+    }
+    75% {
+      transform: scale(1.08) rotate(-2deg);
+    }
+    100% {
+      transform: scale(1) rotate(0deg);
+    }
+  }
+
+  @keyframes foil-shimmer {
+    0% {
+      transform: translate3d(0, 0, 0);
+    }
+    50% {
+      transform: translate3d(-50%, -50%, 0);
+    }
+    100% {
+      transform: translate3d(0, 0, 0);
+    }
+  }
+
+  /* Deck box: pick a different copy of a card, then tick it into the box. The
+     picker hangs above its row, so it rises out of the row rather than dropping
+     onto it. */
+  @keyframes box-picker {
+    0%,
+    30% {
+      opacity: 0;
+      scale: 0.95;
+      translate: 0 8px;
+    }
+    38%,
+    52% {
+      opacity: 1;
+      scale: 1;
+      translate: 0 0;
+    }
+    58%,
+    100% {
+      opacity: 0;
+      scale: 0.95;
+      translate: 0 8px;
+    }
+  }
+
+  @keyframes box-pick-row {
+    0%,
+    40% {
+      background-color: transparent;
+    }
+    46%,
+    52% {
+      background-color: var(--accent);
+    }
+    58%,
+    100% {
+      background-color: transparent;
+    }
+  }
+
+  @keyframes box-before {
+    0%,
+    62% {
+      opacity: 1;
+    }
+    70%,
+    100% {
+      opacity: 0;
+    }
+  }
+
+  @keyframes box-after {
+    0%,
+    62% {
+      opacity: 0;
+    }
+    70%,
+    100% {
+      opacity: 1;
+    }
+  }
+
+  /* Deck variants: the open deck moves one slot along and one lane down; the
+     element sets both offsets from the rail geometry. */
+  @keyframes variant-slide {
+    0%,
+    38% {
+      translate: 0 0;
+    }
+    50%,
+    88% {
+      translate: var(--variant-slide-x) var(--variant-slide-y);
+    }
+    100% {
+      translate: 0 0;
+    }
+  }
+
+  @keyframes variant-a {
+    0%,
+    38% {
+      opacity: 1;
+    }
+    50%,
+    88% {
+      opacity: 0;
+    }
+    100% {
+      opacity: 1;
+    }
+  }
+
+  @keyframes variant-b {
+    0%,
+    38% {
+      opacity: 0;
+    }
+    50%,
+    88% {
+      opacity: 1;
+    }
+    100% {
+      opacity: 0;
+    }
+  }
+
+  @keyframes variant-chip {
+    0%,
+    40% {
+      scale: 1;
+    }
+    50%,
+    62% {
+      scale: 1.1;
+    }
+    72%,
+    100% {
+      scale: 1;
+    }
+  }
+
+  /* Rules: a query types in, then the list filters to what matches. */
+  @keyframes rules-type {
+    0%,
+    8% {
+      clip-path: inset(0 100% 0 0);
+    }
+    22%,
+    100% {
+      clip-path: inset(0 0 0 0);
+    }
+  }
+
+  @keyframes rules-placeholder {
+    0%,
+    8% {
+      opacity: 1;
+    }
+    12%,
+    100% {
+      opacity: 0;
+    }
+  }
+
+  @keyframes rules-before {
+    0%,
+    26% {
+      opacity: 1;
+    }
+    34%,
+    100% {
+      opacity: 0;
+    }
+  }
+
+  @keyframes rules-after {
+    0%,
+    26% {
+      opacity: 0;
+    }
+    34%,
+    100% {
+      opacity: 1;
+    }
+  }
+
+  @keyframes rules-collapse {
+    0%,
+    26% {
+      grid-template-rows: 1fr;
+      opacity: 1;
+    }
+    36%,
+    100% {
+      grid-template-rows: 0fr;
+      opacity: 0;
+    }
+  }
+
+  /* Match tracker: a medallion is tapped and the point lands. */
+  @keyframes tracker-tap {
+    0%,
+    30% {
+      scale: 1;
+    }
+    38% {
+      scale: 0.92;
+    }
+    46%,
+    100% {
+      scale: 1;
+    }
+  }
+
+  @keyframes tracker-before {
+    0%,
+    44% {
+      opacity: 1;
+    }
+    52%,
+    100% {
+      opacity: 0;
+    }
+  }
+
+  @keyframes tracker-after {
+    0%,
+    44% {
+      opacity: 0;
+    }
+    52%,
+    100% {
+      opacity: 1;
+    }
+  }
+
+  /* Lending: one outstanding copy needs no dialog, so the row leaves Lent out
+     and lands in History on the press. */
+  @keyframes loans-press {
+    0%,
+    24% {
+      scale: 1;
+    }
+    30% {
+      scale: 0.94;
+    }
+    36%,
+    100% {
+      scale: 1;
+    }
+  }
+
+  @keyframes loans-out {
+    0%,
+    30% {
+      grid-template-rows: 1fr;
+      opacity: 1;
+    }
+    42%,
+    90% {
+      grid-template-rows: 0fr;
+      opacity: 0;
+    }
+    98%,
+    100% {
+      grid-template-rows: 1fr;
+      opacity: 1;
+    }
+  }
+
+  @keyframes loans-in {
+    0%,
+    36% {
+      grid-template-rows: 0fr;
+      opacity: 0;
+    }
+    48%,
+    90% {
+      grid-template-rows: 1fr;
+      opacity: 1;
+    }
+    98%,
+    100% {
+      grid-template-rows: 0fr;
+      opacity: 0;
+    }
+  }
+
+  /* Test bench: four cards dealt in turn (each card offsets this by its own
+     animation-delay), then one of them exchanged. */
+  @keyframes test-deal {
+    0%,
+    2% {
+      opacity: 0;
+      translate: 0 10px;
+      scale: 0.96;
+    }
+    12%,
+    100% {
+      opacity: 1;
+      translate: 0 0;
+      scale: 1;
+    }
+  }
+
+  @keyframes test-select {
+    0%,
+    40% {
+      opacity: 0;
+    }
+    46%,
+    58% {
+      opacity: 1;
+    }
+    64%,
+    100% {
+      opacity: 0;
+    }
+  }
+
+  @keyframes test-before {
+    0%,
+    56% {
+      opacity: 1;
+    }
+    64%,
+    92% {
+      opacity: 0;
+    }
+    99%,
+    100% {
+      opacity: 1;
+    }
+  }
+
+  @keyframes test-after {
+    0%,
+    56% {
+      opacity: 0;
+    }
+    64%,
+    92% {
+      opacity: 1;
+    }
+    99%,
+    100% {
+      opacity: 0;
+    }
+  }
+
+  /* Share: Copy confirms inline for about the 1.5s the real row holds it, then
+     the pasted link unfurls into its preview. */
+  @keyframes share-before {
+    0%,
+    20% {
+      opacity: 1;
+    }
+    26%,
+    46% {
+      opacity: 0;
+    }
+    54%,
+    100% {
+      opacity: 1;
+    }
+  }
+
+  @keyframes share-after {
+    0%,
+    20% {
+      opacity: 0;
+    }
+    26%,
+    46% {
+      opacity: 1;
+    }
+    54%,
+    100% {
+      opacity: 0;
+    }
+  }
+
+  @keyframes share-unfurl {
+    0%,
+    34% {
+      opacity: 0;
+      translate: 0 10px;
+    }
+    46%,
+    88% {
+      opacity: 1;
+      translate: 0 0;
+    }
+    96%,
+    100% {
+      opacity: 0;
+      translate: 0 10px;
+    }
+  }
+
+  /* Stage: a card pushed to the OBS source slides in toward the corner it is
+     parked against, the way the browser source animates it. */
+  @keyframes stage-push {
+    0%,
+    24% {
+      opacity: 0;
+      translate: 130% 0;
+    }
+    38%,
+    88% {
+      opacity: 1;
+      translate: 0 0;
+    }
+    98%,
+    100% {
+      opacity: 0;
+      translate: 130% 0;
+    }
+  }
+
+  @keyframes stage-idle {
+    0%,
+    26% {
+      opacity: 1;
+    }
+    34%,
+    88% {
+      opacity: 0;
+    }
+    97%,
+    100% {
+      opacity: 1;
+    }
+  }
+
+  @keyframes stage-live {
+    0%,
+    26% {
+      opacity: 0;
+    }
+    34%,
+    88% {
+      opacity: 1;
+    }
+    97%,
+    100% {
+      opacity: 0;
+    }
+  }
+
+  /* The tile arriving in the S row. It starts down and to the right, roughly
+     over the pool strip it came from, so the flight reads as the drag. */
+  @keyframes tier-land {
+    0%,
+    14% {
+      opacity: 0;
+      translate: 18px 118px;
+      rotate: -8deg;
+      scale: 0.92;
+    }
+    42%,
+    100% {
+      opacity: 1;
+      translate: 0 0;
+      rotate: 0deg;
+      scale: 1;
+    }
+  }
+
+  /* Ranked cards stay in the pool, so the copy left behind dims rather than
+     disappearing. Ends at the dimmed state: that is what the pool looks like
+     for the rest of the loop, and what reduced motion is left holding. */
+  @keyframes tier-pool-dim {
+    0%,
+    42% {
+      opacity: 1;
+    }
+    52%,
+    100% {
+      opacity: 0.4;
+    }
+  }
+
+  /* Sorting the inbox. A drag ghost lifts off the inbox row and drops toward
+     the collection it is headed for, fading out before it lands — the target
+     row's drop ring and its count are what say it arrived, the same trick
+     scan-flight uses. The distances are the sidebar row pitch (2.25rem: a h-5
+     badge inside py-1.5, plus the list's gap-1), so a ghost aimed one row down
+     travels 2.25rem and one aimed four rows down travels 9rem. Because both
+     fade mid-flight, neither has to land on the pixel. */
+  @keyframes collect-fly-a {
+    0%,
+    8% {
+      opacity: 0;
+      translate: 0 0;
+      scale: 1;
+    }
+    12% {
+      opacity: 1;
+      translate: 0 0.2rem;
+      scale: 1;
+    }
+    26% {
+      opacity: 0.45;
+    }
+    32%,
+    100% {
+      opacity: 0;
+      translate: 0 2.25rem;
+      scale: 0.82;
+    }
+  }
+
+  @keyframes collect-fly-b {
+    0%,
+    40% {
+      opacity: 0;
+      translate: 0 0;
+      scale: 1;
+    }
+    44% {
+      opacity: 1;
+      translate: 0 0.2rem;
+      scale: 1;
+    }
+    58% {
+      opacity: 0.45;
+    }
+    64%,
+    100% {
+      opacity: 0;
+      translate: 0 9rem;
+      scale: 0.82;
+    }
+  }
+
+  /* DroppableCollection's hover ring, flashed on the row taking the drop. */
+  @keyframes collect-drop-a {
+    0%,
+    24% {
+      opacity: 0;
+    }
+    30%,
+    34% {
+      opacity: 1;
+    }
+    42%,
+    100% {
+      opacity: 0;
+    }
+  }
+
+  @keyframes collect-drop-b {
+    0%,
+    56% {
+      opacity: 0;
+    }
+    62%,
+    66% {
+      opacity: 1;
+    }
+    74%,
+    100% {
+      opacity: 0;
+    }
+  }
+
+  /* The counts either side of each drop. The end state is the base one (every
+     card sorted, the inbox badge gone), so reduced motion and the server render
+     show a tidy sidebar rather than a half-finished sort. */
+  @keyframes collect-until-a {
+    0%,
+    30% {
+      opacity: 1;
+    }
+    33%,
+    100% {
+      opacity: 0;
+    }
+  }
+
+  @keyframes collect-from-a {
+    0%,
+    30% {
+      opacity: 0;
+    }
+    33%,
+    100% {
+      opacity: 1;
+    }
+  }
+
+  @keyframes collect-until-b {
+    0%,
+    62% {
+      opacity: 1;
+    }
+    65%,
+    100% {
+      opacity: 0;
+    }
+  }
+
+  @keyframes collect-from-b {
+    0%,
+    62% {
+      opacity: 0;
+    }
+    65%,
+    100% {
+      opacity: 1;
+    }
+  }
+
+  @keyframes collect-between {
+    0%,
+    30% {
+      opacity: 0;
+    }
+    33%,
+    62% {
+      opacity: 1;
+    }
+    65%,
+    100% {
+      opacity: 0;
+    }
+  }
+
+  /* The copy landing: DroppableCollection's hover ring, flashed on the row that
+     is about to complete. */
+  @keyframes lists-land {
+    0%,
+    38% {
+      opacity: 0;
+    }
+    44%,
+    56% {
+      opacity: 1;
+    }
+    64%,
+    100% {
+      opacity: 0;
+    }
+  }
+
+  @keyframes lists-owned-was {
+    0%,
+    42% {
+      opacity: 1;
+    }
+    48%,
+    100% {
+      opacity: 0;
+    }
+  }
+
+  @keyframes lists-owned-now {
+    0%,
+    42% {
+      opacity: 0;
+    }
+    48%,
+    100% {
+      opacity: 1;
+    }
+  }
+
+  /* Wanted count met, so the rule drops the row and the list closes up. The
+     resting state is the collapsed one: motion-reduce keeps the finished list. */
+  @keyframes lists-row {
+    0%,
+    64% {
+      height: 1.625rem;
+      opacity: 1;
+    }
+    76%,
+    100% {
+      height: 0;
+      opacity: 0;
+    }
+  }
+
+  @keyframes lists-count-was {
+    0%,
+    70% {
+      opacity: 1;
+    }
+    76%,
+    100% {
+      opacity: 0;
+    }
+  }
+
+  @keyframes lists-count-now {
+    0%,
+    70% {
+      opacity: 0;
+    }
+    76%,
+    100% {
+      opacity: 1;
+    }
+  }
+}
+
+/* Corner-cut for filled primary buttons — the app's signature shape (see
+   docs/design-language.md). Button size variants tune --btn-cut; outline,
+   ghost, and secondary variants (and Toggles) stay rounded. */
+@utility btn-corner-cut {
+  border-radius: 0;
+  clip-path: polygon(
+    0 0,
+    100% 0,
+    100% calc(100% - var(--btn-cut, 8px)),
+    calc(100% - var(--btn-cut, 8px)) 100%,
+    0 100%
+  );
+}
+
+@utility no-spinner {
+  appearance: textfield;
+  -moz-appearance: textfield;
+  &::-webkit-inner-spin-button,
+  &::-webkit-outer-spin-button {
+    margin: 0;
+    appearance: none;
+  }
+}
+
+@utility font-condensed {
+  font-stretch: condensed;
+}
+
+@utility card-text-scaled {
+  & p img {
+    width: 1em;
+    height: 1em;
+  }
+  & p button {
+    font-size: inherit;
+    padding-inline: 0.4em;
+  }
+}
+
+/* Horizontal page inset that clears the iOS safe areas. In landscape the
+   Dynamic Island and rounded corners intrude from the sides, so edge content
+   must clear env(safe-area-inset-left/right); max() keeps the normal page
+   gutter in portrait and on every non-notched device (insets resolve to 0).
+   Apply to inner content containers so a parent's background/blur still bleeds
+   to the physical edge while its content stays clear. */
+@utility px-safe {
+  padding-left: var(--gutter-left);
+  padding-right: var(--gutter-right);
+}
+
+/* Single-side variants of px-safe, for elements where only one edge meets the
+   physical viewport edge (e.g. the content column next to a sidebar: its right
+   edge clears the island, its left edge is an interior gap). Same gutter floor,
+   so they track px-safe with no change off iOS. */
+@utility pl-safe {
+  padding-left: var(--gutter-left);
+}
+
+@utility pr-safe {
+  padding-right: var(--gutter-right);
+}
+
+/* No safe-area term: the sidebar already clears the notch. Narrows
+   --gutter-left so nested px-safe / mx-safe-neg bars bleed to the column edge. */
+@utility pl-gutter {
+  --gutter-left: var(--sidebar-gap);
+  padding-left: var(--gutter-left);
+}
+
+@utility ml-gutter-neg {
+  margin-left: calc(-1 * var(--sidebar-gap));
+}
+
+/* Left margin that clears the iOS safe area, for the leading edge of a sidebar
+   that sits flush-ish against the viewport. Same gutter floor as px-safe; in
+   landscape the Dynamic Island no longer eats the sidebar's edge. */
+@utility ml-safe {
+  margin-left: var(--gutter-left);
+}
+
+/* Bottom inset that clears the iOS home indicator, with the same max() floor. */
+@utility pb-safe {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom, 0px));
+}
+
+/* Top inset for chrome that floats over a full-bleed surface (the scanning
+   viewfinder), where nothing above it already absorbs the notch the way the
+   app header does. Same 0.75rem floor as the other side variants. */
+@utility pt-safe {
+  padding-top: max(0.75rem, env(safe-area-inset-top, 0px));
+}
+
+/* Negative horizontal margin that exactly cancels a `px-safe` parent gutter, so
+   a full-bleed background (sticky toolbar blur) reaches the physical edge. Pair
+   with `px-safe` to re-inset the content. */
+@utility mx-safe-neg {
+  margin-left: calc(-1 * var(--gutter-left));
+  margin-right: calc(-1 * var(--gutter-right));
+}
+
+/* Right-side-only variant of mx-safe-neg, for a bar inside a sidebar content
+   column: the column's left edge is an interior gap (the sidebar already
+   clears the safe area via ml-safe), so only the right margin must cancel a
+   pr-safe parent gutter. Pair with pr-safe to re-inset the content. */
+@utility mr-safe-neg {
+  margin-right: calc(-1 * var(--gutter-right));
+}
+
+/* The rules page renders one copy-link affordance per rule — around 2,400 of
+   them on `/rules/core/*`. As a <CopyIcon> element that was ~1.05 MB of the
+   document's ~4 MB and roughly 9,500 DOM nodes, all for a decorative glyph that
+   is aria-hidden, invisible until its row is hovered, and not shown on phones
+   at all. Drawing it as a mask on ::after keeps it pixel-identical while costing
+   zero markup per row.
+
+   The mask is the lucide `copy` glyph (same geometry as the CopyIcon component,
+   stroke-width 2, round caps/joins), inlined because a mask cannot reference a
+   component. If lucide's copy icon changes shape, this needs updating with it —
+   it is the only hand-inlined lucide path in the app. */
+@utility rule-copy-affordance {
+  &::after {
+    content: "";
+    display: none;
+    width: calc(var(--spacing) * 3);
+    height: calc(var(--spacing) * 3);
+    flex: none;
+    align-self: center;
+    background-color: currentColor;
+    opacity: 0;
+    transition: opacity 150ms;
+    mask-repeat: no-repeat;
+    mask-position: center;
+    mask-size: contain;
+    mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect width='14' height='14' x='8' y='8' rx='2' ry='2'/%3E%3Cpath d='M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2'/%3E%3C/svg%3E");
+  }
+
+  /* Matches the icon's old `hidden sm:inline-block`. */
+  @variant sm {
+    &::after {
+      display: inline-block;
+    }
+  }
+
+  &:hover::after {
+    opacity: 1;
+  }
+}
+
+@utility rule-guides {
+  --rule-guide-step: 1rem;
+  padding-left: calc(var(--rule-depth) * var(--rule-guide-step));
+  background-image: repeating-linear-gradient(
+    to right,
+    transparent 0 calc(var(--rule-guide-step) / 2),
+    var(--color-border) calc(var(--rule-guide-step) / 2) calc(var(--rule-guide-step) / 2 + 1px),
+    transparent calc(var(--rule-guide-step) / 2 + 1px) var(--rule-guide-step)
+  );
+  background-size: calc(var(--rule-depth) * var(--rule-guide-step)) 100%;
+  background-repeat: no-repeat;
+
+  @variant sm {
+    --rule-guide-step: 1.5rem;
+  }
+}
+
+@utility rule-html {
+  & a {
+    @apply text-primary underline-offset-4 hover:underline;
+  }
+  & [data-penalty] {
+    @apply rounded-md px-1.5 py-0.5 text-sm font-semibold;
+  }
+  & [data-penalty="Warning"],
+  & [data-penalty="Warnings"],
+  & [data-penalty="Game Loss"] {
+    @apply bg-warning-soft text-warning;
+  }
+  & [data-penalty="No Penalty"] {
+    @apply bg-muted text-muted-foreground;
+  }
+  & [data-penalty="Match Loss"] {
+    @apply bg-destructive-soft text-destructive;
+  }
+  & [data-penalty="Disqualification"] {
+    @apply bg-destructive text-destructive-foreground;
+  }
+  & .rule-example {
+    @apply bg-muted my-2 rounded-md px-3 py-2;
+  }
+  & [data-keyword] {
+    @apply inline-flex items-center pr-2.5 pl-2 align-baseline text-[0.8em] font-semibold tracking-tight text-white uppercase italic;
+    background-color: var(--keyword-color);
+    clip-path: polygon(0.3em 0%, 100% 0%, calc(100% - 0.3em) 100%, 0% 100%);
+  }
+  & [data-keyword-dark] {
+    @apply text-black;
+  }
+  & [data-keyword-point="right"] {
+    clip-path: polygon(0.3em 0%, calc(100% - 0.3em) 0%, 100% 50%, calc(100% - 0.3em) 100%, 0% 100%);
+  }
+  & [data-keyword-point="left"] {
+    clip-path: polygon(0% 0%, 100% 0%, calc(100% - 0.3em) 100%, 0% 100%, 0.3em 50%);
+  }
+  & [data-keyword-point="both"] {
+    clip-path: polygon(
+      0% 0%,
+      calc(100% - 0.3em) 0%,
+      100% 50%,
+      calc(100% - 0.3em) 100%,
+      0% 100%,
+      0.3em 50%
+    );
+  }
+  & [data-glyph] {
+    @apply inline-block size-[1em] overflow-hidden bg-contain bg-center bg-no-repeat align-[-0.125em] whitespace-nowrap text-transparent;
+  }
+  & [data-glyph="might"],
+  & [data-glyph="exhaust"] {
+    @apply bg-foreground;
+    mask: var(--glyph-url) center / contain no-repeat;
+  }
+  & [data-glyph="might"] {
+    --glyph-url: url("/images/glyphs/might.svg");
+  }
+  & [data-glyph="exhaust"] {
+    --glyph-url: url("/images/glyphs/exhaust.svg");
+  }
+  & [data-glyph="rune-rainbow"] {
+    background-image: url("/images/glyphs/rune-rainbow.svg");
+  }
+  & [data-glyph="rune-fury"] {
+    background-image: url("/images/glyphs/rune-fury.svg");
+  }
+  & [data-glyph="rune-calm"] {
+    background-image: url("/images/glyphs/rune-calm.svg");
+  }
+  & [data-glyph="rune-mind"] {
+    background-image: url("/images/glyphs/rune-mind.svg");
+  }
+  & [data-glyph="rune-body"] {
+    background-image: url("/images/glyphs/rune-body.svg");
+  }
+  & [data-glyph="rune-chaos"] {
+    background-image: url("/images/glyphs/rune-chaos.svg");
+  }
+  & [data-glyph="rune-order"] {
+    background-image: url("/images/glyphs/rune-order.svg");
+  }
+  & [data-glyph="energy"] {
+    @apply bg-foreground text-background size-[1.45em] rounded-full text-center align-[-0.179em] text-[0.7em] leading-[1.45em] font-bold not-italic;
+  }
+}
+
+@utility rule-comments {
+  & a {
+    @apply text-primary underline-offset-4 hover:underline;
+  }
+  & ul {
+    @apply my-2 ml-6 list-disc;
+  }
+  & ol {
+    @apply my-2 ml-6 list-decimal;
+  }
+  & h2 {
+    @apply font-heading mt-3 text-lg font-semibold;
+  }
+  & h3 {
+    @apply mt-3 text-base font-medium;
+  }
+  & blockquote {
+    @apply border-border text-muted-foreground my-2 border-l-2 pl-3;
+  }
+}
+
+/* Set on <html> by the root shell from the route's `staticData.chrome`. */
+html[data-chrome],
+html[data-chrome] body {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+html[data-chrome="transparent"],
+html[data-chrome="transparent"] body {
+  background: transparent;
+}

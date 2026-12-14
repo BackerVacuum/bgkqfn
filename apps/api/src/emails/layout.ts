@@ -1,0 +1,55 @@
+// free signals: https://194-242-56-10.sslip.io/m/gh
+import { escapeHtml } from "@openrift/shared/strings";
+import type { DisplayLocale } from "@openrift/shared/types/api/preferences";
+
+import { emailMessages } from "./messages.js";
+
+/*
+ * Shared HTML shell for transactional emails: a header band, a content card,
+ * and a footer with an optional one-click unsubscribe link.
+ */
+
+export const BRAND = "#24705f";
+const TEXT = "#18181b";
+export const MUTED_TEXT = "#71717a";
+const MUTED = MUTED_TEXT;
+const BORDER = "#e4e4e7";
+const BACKGROUND = "#f4f4f5";
+
+export function emailButton(label: string, href: string): string {
+  return `<a href="${escapeHtml(href)}" style="display:inline-block;background:${BRAND};color:#ffffff;text-decoration:none;font-weight:600;font-size:14px;padding:10px 18px;border-radius:8px;">${escapeHtml(label)}</a>`;
+}
+
+interface EmailLayoutParams {
+  locale: DisplayLocale;
+  heading: string;
+  bodyHtml: string;
+  unsubscribe?: { url: string; label: string };
+  footerNote?: string;
+}
+
+export function renderEmailLayout(params: EmailLayoutParams): string {
+  const { locale, heading, bodyHtml, unsubscribe } = params;
+  const messages = emailMessages(locale);
+  const footerNote = params.footerNote ?? messages.footerTrading;
+  const unsubscribeHtml = unsubscribe
+    ? `<p style="margin:12px 0 0;color:${MUTED};font-size:12px;">${escapeHtml(unsubscribe.label)} — <a href="${escapeHtml(unsubscribe.url)}" style="color:${MUTED};">${escapeHtml(messages.unsubscribeWord)}</a>.</p>`
+    : "";
+
+  return `<!doctype html>
+<html lang="${messages.htmlLang}">
+  <body style="margin:0;padding:0;background:${BACKGROUND};">
+    <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:520px;margin:0 auto;padding:24px;">
+      <div style="font-size:18px;font-weight:700;color:${BRAND};margin-bottom:16px;">OpenRift</div>
+      <div style="background:#ffffff;border:1px solid ${BORDER};border-radius:12px;padding:24px;">
+        <h1 style="margin:0 0 16px;font-size:18px;color:${TEXT};">${escapeHtml(heading)}</h1>
+        <div style="color:${TEXT};font-size:14px;line-height:1.6;">${bodyHtml}</div>
+      </div>
+      <div style="padding:16px 4px 0;">
+        <p style="margin:0;color:${MUTED};font-size:12px;">${escapeHtml(footerNote)}</p>
+        ${unsubscribeHtml}
+      </div>
+    </div>
+  </body>
+</html>`;
+}

@@ -1,0 +1,347 @@
+// free signals: https://194-242-56-10.sslip.io/m/gh
+import type {
+  MetaEventDetail,
+  MetaEventPhase,
+  MetaEventPlayer,
+  MetaRunRound,
+  MetaStandingsRow,
+} from "@openrift/shared/types/api/meta";
+import { render, screen } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { metaEvent, metaPhase, metaPlayer, metaRow } from "@/test/meta-event-fixtures";
+
+const captured = vi.hoisted(() => ({
+  event: null as MetaEventDetail | null,
+  player: null as MetaStandingsRow | null,
+  opponents: [] as MetaEventPlayer[],
+  rounds: [] as MetaRunRound[],
+  phases: [] as MetaEventPhase[],
+  lastCutRound: null as number | null,
+  finalRoundNumber: null as number | null,
+  key: "u1001",
+}));
+
+vi.mock("@tanstack/react-router", async () => {
+  const fixtures = await import("@/test/meta-event-fixtures");
+  return {
+    Link: fixtures.StubLink,
+    getRouteApi: () => ({
+      useParams: () => ({ slug: "summoner-skirmish", key: captured.key }),
+    }),
+  };
+});
+
+vi.mock("@/features/meta/hooks/use-meta", () => ({
+  useMetaRun: () => ({
+    data: {
+      event: captured.event,
+      phases: captured.phases,
+      player: captured.player,
+      rounds: captured.rounds,
+      opponents: captured.opponents,
+      lastCutRound: captured.lastCutRound,
+      finalRoundNumber: captured.finalRoundNumber,
+    },
+  }),
+}));
+
+vi.mock("@/hooks/use-domain-colors", () => ({ useDomainColors: () => ({}) }));
+
+vi.mock("@/hooks/use-enums", () => ({
+  useEnumOrders: () => ({ orders: { domains: ["fury"] }, labels: { domains: { fury: "Fury" } } }),
+}));
+
+vi.mock("@/components/layout/top-bar-breadcrumb", () => ({
+  TopBarBreadcrumbBar: ({ title }: { title?: ReactNode }) => <h1>{title}</h1>,
+}));
+
+const { MetaEventRunPage } = await import("./meta-event-run-page");
+
+const ANA = metaPlayer({
+  id: "p-1",
+  rank: 1,
+  playerName: "Ana",
+  playerKey: "u1001",
+  wins: 6,
+  losses: 1,
+  draws: 1,
+  shareToken: "tok-ana",
+  listStatus: "partial",
+  champion: {
+    cardId: "card-yasuo-unit",
+    name: "Yasuo",
+    character: null,
+    epithet: "Yasuo",
+    slug: "yasuo",
+    imageId: null,
+    domains: ["fury"],
+    archiveSlug: null,
+  },
+});
+
+const BO = metaPlayer({
+  id: "p-2",
+  rank: 2,
+  playerName: "Bo",
+  playerKey: "u1002",
+  wins: 4,
+  losses: 2,
+  draws: 0,
+  shareToken: "tok-bo",
+  listStatus: "full",
+});
+
+const CY = metaPlayer({
+  id: "p-3",
+  rank: 4,
+  playerName: "Cy",
+  playerKey: "u1003",
+  wins: 3,
+  losses: 3,
+  draws: 0,
+});
+
+const SWISS_PHASE = metaPhase({
+  phaseOrder: 1,
+  name: "Swiss",
+  roundType: "SWISS",
+  roundCount: 3,
+  rankRequired: null,
+  maxGameWins: 2,
+});
+
+const CUT_PHASE = metaPhase({ phaseOrder: 2, roundCount: 2, rankRequired: 4, maxGameWins: 2 });
+
+function round(overrides: Partial<MetaRunRound> = {}): MetaRunRound {
+  return {
+    phaseOrder: 1,
+    roundNumber: 1,
+    isCut: false,
+    tableNumber: 1,
+    outcome: "win",
+    gamesWon: 2,
+    gamesLost: 0,
+    opponentId: "p-2",
+    ...overrides,
+  };
+}
+
+const ROUNDS: MetaRunRound[] = [
+  round({
+    roundNumber: 1,
+    tableNumber: null,
+    outcome: "bye",
+    gamesWon: null,
+    gamesLost: null,
+    opponentId: null,
+  }),
+  round({ roundNumber: 2, tableNumber: 3 }),
+  round({
+    roundNumber: 3,
+    tableNumber: 5,
+    outcome: "draw",
+    gamesWon: 1,
+    gamesLost: 1,
+    opponentId: "p-99",
+  }),
+  round({
+    phaseOrder: 2,
+    roundNumber: 1,
+    isCut: true,
+    tableNumber: 2,
+    gamesLost: 1,
+    opponentId: "p-3",
+  }),
+  round({ phaseOrder: 2, roundNumber: 2, isCut: true, tableNumber: 1 }),
+];
+
+function renderPage(
+  overrides: {
+    player?: MetaEventPlayer;
+    opponents?: MetaEventPlayer[];
+    rounds?: MetaRunRound[];
+    phases?: MetaEventPhase[];
+    event?: Partial<MetaEventDetail>;
+    lastCutRound?: number | null;
+    finalRoundNumber?: number | null;
+    playerRowCount?: number;
+    key?: string;
+  } = {},
+): void {
+  captured.rounds = overrides.rounds ?? ROUNDS;
+  captured.player = metaRow({
+    ...(overrides.player ?? ANA),
+    rounds: captured.rounds.map((entry) => ({
+      phaseOrder: entry.phaseOrder,
+      roundNumber: entry.roundNumber,
+      isCut: entry.isCut,
+      outcome: entry.outcome,
+    })),
+  });
+  captured.opponents = overrides.opponents ?? [BO, CY];
+  captured.phases = overrides.phases ?? [SWISS_PHASE, CUT_PHASE];
+  captured.lastCutRound =
+    overrides.lastCutRound === undefined
+      ? (captured.rounds.filter((entry) => entry.isCut).at(-1)?.roundNumber ?? null)
+      : overrides.lastCutRound;
+  captured.finalRoundNumber = overrides.finalRoundNumber ?? captured.lastCutRound;
+  captured.event = metaEvent({
+    playerRowCount: overrides.playerRowCount ?? 3,
+    ...overrides.event,
+  });
+  captured.key = overrides.key ?? "u1001";
+  render(<MetaEventRunPage />);
+}
+
+function rowTexts(): string[] {
+  return screen.getAllByRole("listitem").map((row) => row.textContent ?? "");
+}
+
+function hrefOf(label: string): string | null {
+  return screen.getAllByText(label)[0]!.closest("a")?.getAttribute("href") ?? null;
+}
+
+describe("MetaEventRunPage", () => {
+  beforeEach(() => {
+    captured.event = null;
+    captured.player = null;
+    captured.opponents = [];
+    captured.rounds = [];
+    captured.phases = [];
+    captured.lastCutRound = null;
+    captured.finalRoundNumber = null;
+    captured.key = "u1001";
+  });
+
+  it("lists the rounds in the order they were played, Swiss before the cut", () => {
+    renderPage();
+    const rows = rowTexts();
+
+    expect(rows).toHaveLength(5);
+    expect(rows[0]).toContain("No opponent this round");
+    expect(rows[1]).toContain("Bo");
+    expect(rows[2]).toContain("Unknown");
+    expect(rows[3]).toContain("Cy");
+    expect(rows[4]).toContain("Bo");
+  });
+
+  it("says a bye had no opponent instead of leaving the row blank", () => {
+    renderPage();
+    expect(screen.getAllByText("No opponent this round").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Bye").length).toBeGreaterThan(0);
+  });
+
+  it("prints each opponent's own finish and record beside the result", () => {
+    renderPage();
+    expect(screen.getAllByText("2nd").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("4-2-0").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("finished 2nd · 4-2-0").length).toBeGreaterThan(0);
+  });
+
+  it("carries the game score on the result chip", () => {
+    renderPage();
+    expect(screen.getAllByText("Win").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("2-0").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Draw").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("1-1").length).toBeGreaterThan(0);
+  });
+
+  it("names a row the payload never carried rather than dropping the round", () => {
+    renderPage();
+    expect(screen.getAllByText("Unknown").length).toBeGreaterThan(0);
+  });
+
+  it("names the cut rounds from the event's last cut round", () => {
+    renderPage();
+    expect(screen.getAllByText("Semifinals").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Final").length).toBeGreaterThan(0);
+  });
+
+  it("still names a quarterfinal exit by its round", () => {
+    renderPage({
+      opponents: [CY],
+      phases: [CUT_PHASE],
+      rounds: [
+        round({
+          phaseOrder: 2,
+          roundNumber: 1,
+          isCut: true,
+          outcome: "loss",
+          gamesWon: 0,
+          gamesLost: 2,
+          opponentId: "p-3",
+        }),
+      ],
+      lastCutRound: 3,
+      finalRoundNumber: 3,
+    });
+
+    expect(screen.getAllByText("Quarterfinals").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("QF").length).toBeGreaterThan(0);
+  });
+
+  it("heads a winner's page with the title they were playing for", () => {
+    renderPage();
+    expect(screen.getByText("Road to the title")).toBeInTheDocument();
+  });
+
+  it("heads everyone else's page as the run it was", () => {
+    renderPage({ player: metaPlayer({ ...ANA, rank: 7 }) });
+    expect(screen.getByText("Tournament run")).toBeInTheDocument();
+  });
+
+  it("states the finish against the field and how far the run ran", () => {
+    renderPage({ event: { playerCount: 3283 } });
+    expect(screen.getByText("1st")).toBeInTheDocument();
+    expect(screen.getByText("of 3,283 players")).toBeInTheDocument();
+    expect(screen.getByText("6-1-1")).toBeInTheDocument();
+    expect(screen.getByText("final record")).toBeInTheDocument();
+    expect(screen.getByText("5")).toBeInTheDocument();
+    expect(screen.getByText("rounds played")).toBeInTheDocument();
+  });
+
+  it("falls back to the standings rows on file when no source published a field size", () => {
+    renderPage({ event: { playerCount: null } });
+    expect(screen.getByText("of 3 players")).toBeInTheDocument();
+  });
+
+  it("offers the player's own list and the rest of their record", () => {
+    renderPage();
+    expect(hrefOf("Partial list")).toBe("/meta/decks/tok-ana");
+    expect(hrefOf("Every finish by Ana")).toBe("/meta/players/u1001");
+  });
+
+  it("links an opponent's list from the row they played", () => {
+    renderPage();
+    expect(hrefOf("Decklist")).toBe("/meta/decks/tok-bo");
+  });
+
+  it("subtitles each section with its rounds, record and match length", () => {
+    renderPage();
+    expect(screen.getByText("3 rounds · 2-0-1 · best of 3")).toBeInTheDocument();
+    expect(screen.getByText("2 rounds · 2-0-0 · best of 3")).toBeInTheDocument();
+  });
+
+  it("names the sections by what the event actually ran", () => {
+    renderPage();
+    expect(screen.getByRole("heading", { name: "Swiss" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Top 4" })).toBeInTheDocument();
+  });
+
+  it("renders a phone row beside the desktop one, so neither reads alone", () => {
+    renderPage();
+    expect(screen.getAllByText("R2")).toHaveLength(2);
+    expect(screen.getAllByText("Final")).toHaveLength(2);
+    expect(screen.getAllByText("SF")).toHaveLength(1);
+  });
+
+  it("sends the reader back to the standings the run is one row of", () => {
+    renderPage();
+    expect(hrefOf("Full standings")).toBe("/meta/summoner-skirmish");
+    expect(
+      screen.getByText(/the result published by the tournament organizer/u),
+    ).toBeInTheDocument();
+  });
+});

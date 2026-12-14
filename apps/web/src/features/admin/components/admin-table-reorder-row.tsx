@@ -1,0 +1,144 @@
+// free signals: https://194-242-56-10.sslip.io/m/gh
+import type { DragEndEvent, DragStartEvent, SensorDescriptor, SensorOptions } from "@dnd-kit/core";
+import { DndContext, closestCenter } from "@dnd-kit/core";
+import { restrictToVerticalAxis } from "@dnd-kit/modifiers";
+import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import { GripVerticalIcon } from "lucide-react";
+import type { CSSProperties, ReactNode } from "react";
+
+import { MoveUpDownButtons } from "@/components/ui/sortable-grip";
+import { TableCell, TableRow } from "@/components/ui/table";
+import { adminReorderAnnouncements } from "@/features/admin/lib/admin-reorder-announcements";
+import { cn } from "@/lib/utils";
+
+/**
+ * Puts the table inside a dnd-kit sortable context, or renders it untouched on
+ * the tables that don't reorder.
+ */
+export function ReorderProvider({
+  enabled,
+  sensors,
+  items,
+  rowLabel,
+  onDragStart,
+  onDragEnd,
+  onDragCancel,
+  children,
+}: {
+  enabled: boolean;
+  sensors: SensorDescriptor<SensorOptions>[];
+  items: string[];
+  rowLabel: (key: string) => string | undefined;
+  onDragStart: (event: DragStartEvent) => void;
+  onDragEnd: (event: DragEndEvent) => void;
+  onDragCancel: () => void;
+  children: ReactNode;
+}) {
+  if (!enabled) {
+    return children;
+  }
+  return (
+    <DndContext
+      // dnd-kit numbers its aria-describedby ids per context from a module
+      // counter, so without a fixed id the server's 0 never matches the client's.
+      id="admin-table-reorder"
+      sensors={sensors}
+      collisionDetection={closestCenter}
+      accessibility={{ announcements: adminReorderAnnouncements(rowLabel) }}
+      // Rows only ever swap places in one column, so a drag has no business
+      // leaving the vertical axis.
+      modifiers={[restrictToVerticalAxis]}
+      onDragStart={onDragStart}
+      onDragEnd={onDragEnd}
+      onDragCancel={onDragCancel}
+    >
+      <SortableContext items={items} strategy={verticalListSortingStrategy}>
+        {children}
+      </SortableContext>
+    </DndContext>
+  );
+}
+
+export function ReorderableRow({
+  id,
+  locked,
+  droppable,
+  canMoveUp,
+  canMoveDown,
+  onMove,
+  className,
+  children,
+}: {
+  id: string;
+  locked: boolean;
+  droppable: boolean;
+  className?: string;
+  canMoveUp?: boolean;
+  canMoveDown?: boolean;
+  onMove?: (direction: -1 | 1) => void;
+  children: ReactNode;
+}) {
+  // Destructured into locals before the JSX: member access on the hook's return
+  // object in render makes the React Compiler bail. Matches SortableSidebarRow.
+  const {
+    setNodeRef,
+    setActivatorNodeRef,
+    listeners,
+    attributes,
+    transform,
+    transition,
+    isDragging,
+  } = useSortable({ id, disabled: locked ? true : { draggable: false, droppable: !droppable } });
+
+  const style: CSSProperties = {
+    transform: CSS.Transform.toString(transform),
+    transition,
+  };
+
+  return (
+    <TableRow
+      ref={setNodeRef}
+      style={style}
+      // The dragged row is lifted out of the flow visually, so it needs its own
+      // background to stop the rows it passes showing through.
+      className={cn(isDragging && "bg-background relative z-10 shadow-lg", className)}
+    >
+      <TableCell>
+        <div className="flex items-center gap-0.5">
+          {/* oxlint-disable-next-line react/forbid-elements -- dnd-kit drag activator, sized to sit with the two icon buttons */}
+          <button
+            ref={setActivatorNodeRef}
+            {...attributes}
+            {...listeners}
+            type="button"
+            disabled={locked}
+            aria-label="Drag to reorder"
+            className={cn(
+              "text-muted-foreground hover:text-foreground flex h-6 w-5 items-center justify-center rounded-md",
+              // dnd-kit's PointerSensor needs the browser to keep sending
+              // pointer events; the default touch-action pans the page instead
+              // and the pointercancel that follows kills the drag.
+              "touch-none outline-hidden",
+              "focus-visible:ring-ring focus-visible:ring-2",
+              locked ? "cursor-not-allowed opacity-50" : "cursor-grab active:cursor-grabbing",
+            )}
+          >
+            <GripVerticalIcon className="size-3.5" />
+          </button>
+          {onMove && (
+            <MoveUpDownButtons
+              upLabel="Move up"
+              downLabel="Move down"
+              upDisabled={!canMoveUp || locked}
+              downDisabled={!canMoveDown || locked}
+              onMoveUp={() => onMove(-1)}
+              onMoveDown={() => onMove(1)}
+            />
+          )}
+        </div>
+      </TableCell>
+      {children}
+    </TableRow>
+  );
+}

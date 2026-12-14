@@ -1,0 +1,306 @@
+// 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+/** Backed by `card_types` reference table. */
+export type CardType = string & Record<never, never>;
+
+/** Backed by `rarities` reference table. */
+export type Rarity = string & Record<never, never>;
+
+/** Backed by `domains` reference table. */
+export type Domain = string & Record<never, never>;
+
+/** Backed by `super_types` reference table. */
+export type SuperType = string & Record<never, never>;
+
+export type CardFace = "front" | "back";
+
+/** `auto` derives from `findPrintingArtFallback`, `pinned` uses `fallback_image_file_id`, `none` suppresses the substitute. Backed by a CHECK constraint, not a reference table. */
+export type FallbackArtMode = "auto" | "pinned" | "none";
+
+/** Backed by `art_variants` reference table. */
+export type ArtVariant = string & Record<never, never>;
+
+/** Backed by `finishes` reference table. */
+export type Finish = string & Record<never, never>;
+
+/** Backed by `card_sizes` reference table. Physical card size (standard/oversized). */
+export type CardSize = string & Record<never, never>;
+
+/**
+ * The /api/enums endpoint is the authoritative source at runtime; there is
+ * deliberately no fallback constant.
+ */
+export interface EnumOrders {
+  finishes: readonly string[];
+  rarities: readonly string[];
+  domains: readonly string[];
+  cardTypes: readonly string[];
+  superTypes: readonly string[];
+  artVariants: readonly string[];
+  cardSizes: readonly string[];
+}
+
+export type ActivityAction = "added" | "removed" | "moved";
+
+/** Backed by `deck_formats` reference table. */
+export type DeckFormat = string & Record<never, never>;
+
+/** Backed by `deck_zones` reference table. */
+export type DeckZone =
+  | "main"
+  | "sideboard"
+  | "legend"
+  | "legend-options"
+  | "champion"
+  | "runes"
+  | "battlefield"
+  | "overflow";
+
+/** `none` has no deck attached, and so no public page. `partial` may be missing side zones. */
+export type MetaListStatus = "none" | "partial" | "full";
+
+/** The {@link MetaListStatus} values, in increasing completeness. */
+export const META_LIST_STATUSES = ["none", "partial", "full"] as const;
+
+export type MetaEntryStatus = "complete" | "eliminated" | "dropped";
+
+/** The {@link MetaEntryStatus} values. */
+export const META_ENTRY_STATUSES = ["complete", "eliminated", "dropped"] as const;
+
+/** No casual tier: `meta_sync_settings.auto_accept_min_players` keeps play nights out of the archive. */
+export type MetaEventTier = "premier" | "competitive" | "local";
+
+/** The {@link MetaEventTier} values, most to least competitive. */
+export const META_EVENT_TIERS = ["premier", "competitive", "local"] as const;
+
+/** Where the event stands at its source; hand-entered events are `complete`. */
+export type MetaEventStatus = "upcoming" | "in_progress" | "complete";
+
+/** The {@link MetaEventStatus} values, in lifecycle order. */
+export const META_EVENT_STATUSES = ["upcoming", "in_progress", "complete"] as const;
+
+/** Final once set: `refused` marks the id unreadable so later passes don't retry it. */
+export type MetaSourceFetchStatus = "fetched" | "refused";
+
+/** The {@link MetaSourceFetchStatus} values. */
+export const META_SOURCE_FETCH_STATUSES = ["fetched", "refused"] as const;
+
+/** Why a swept event id produced no catalogue row. */
+export type UvsgamesProbeOutcome = "other_game" | "absent" | "unreadable";
+
+/** The {@link UvsgamesProbeOutcome} values. */
+export const UVSGAMES_PROBE_OUTCOMES = ["other_game", "absent", "unreadable"] as const;
+
+/** What the per-event endpoint said about an event the listing stopped returning. */
+export type UvsgamesMissingProbe = "found" | "absent";
+
+/** The {@link UvsgamesMissingProbe} values. */
+export const UVSGAMES_MISSING_PROBES = ["found", "absent"] as const;
+
+/** Admin corrections start `accepted`; user submissions start `pending`. Only `accepted` overlays are applied. */
+export type MetaOverlayStatus = "pending" | "accepted" | "rejected";
+
+/** The {@link MetaOverlayStatus} values. */
+export const META_OVERLAY_STATUSES = ["pending", "accepted", "rejected"] as const;
+
+/** `provider` is a source sync or upload; an in-app submission is `contributor` even with a source key. */
+export type MetaOverlayOrigin = "admin_edit" | "contributor" | "provider";
+
+/** The {@link MetaOverlayOrigin} values. */
+export const META_OVERLAY_ORIGINS = ["admin_edit", "contributor", "provider"] as const;
+
+/** `slug` and `sourceUrl` are absent on purpose: neither is an overlay-claimable field. */
+export type MetaEventOverlayField =
+  | "name"
+  | "eventDate"
+  | "format"
+  | "playerCount"
+  | "organizer"
+  | "notes"
+  | "tier"
+  | "country"
+  | "location";
+
+/** The {@link MetaEventOverlayField} values. Mirrored by a CHECK on the table. */
+export const META_EVENT_OVERLAY_FIELDS = [
+  "name",
+  "eventDate",
+  "format",
+  "playerCount",
+  "organizer",
+  "notes",
+  "tier",
+  "country",
+  "location",
+] as const;
+
+/** `cards` has no matching column or CHECK. `deckId` is absent: it is never pointed at directly. */
+export type MetaPlayerOverlayField =
+  | "playerName"
+  | "rank"
+  | "rankIsTier"
+  | "wins"
+  | "losses"
+  | "draws"
+  | "matchPoints"
+  | "opponentMatchWinPct"
+  | "gameWinPct"
+  | "opponentGameWinPct"
+  | "entryStatus"
+  | "legendCardId"
+  | "championCardId"
+  | "listStatus"
+  | "cards";
+
+/** The {@link MetaPlayerOverlayField} values. Mirrored by a CHECK on the table. */
+export const META_PLAYER_OVERLAY_FIELDS = [
+  "playerName",
+  "rank",
+  "rankIsTier",
+  "wins",
+  "losses",
+  "draws",
+  "matchPoints",
+  "opponentMatchWinPct",
+  "gameWinPct",
+  "opponentGameWinPct",
+  "entryStatus",
+  "legendCardId",
+  "championCardId",
+  "listStatus",
+  "cards",
+] as const;
+
+export const META_EVENT_SORTS = [
+  "eventDate",
+  "name",
+  "format",
+  "playerRowCount",
+  "deckCount",
+  "organizer",
+] as const;
+
+/** A {@link META_EVENT_SORTS} column, or `relevance` for a typed search. */
+export const META_EVENT_LIST_SORTS = [...META_EVENT_SORTS, "relevance"] as const;
+
+/** Which way a {@link META_EVENT_SORTS} column runs. */
+export const META_EVENT_SORT_DIRECTIONS = ["asc", "desc"] as const;
+
+/** The catalogued sources, the axis the admin Sync and Catalogue tabs select on. */
+export const META_CATALOG_PROVIDERS = [
+  "uvsgames",
+  "playloltcg",
+  "topdeck",
+  "playriftbound",
+] as const;
+
+/** A source contributes to the cross-mirror review only once none of its rows is `unreviewed`. */
+export const META_CROSS_SOURCE_STATES = ["linked", "distinct", "unreviewed"] as const;
+
+export type MetaCrossSourceState = (typeof META_CROSS_SOURCE_STATES)[number];
+
+export const META_EVENT_SOURCE_FILTERS = [
+  ...META_CATALOG_PROVIDERS,
+  "usersubmission",
+  "manual",
+] as const;
+
+export type MetaEventSourceFilter = (typeof META_EVENT_SOURCE_FILTERS)[number];
+
+/** Derived from the citation and the ignore table, not stored. */
+export const META_CATALOG_TRIAGE = ["new", "accepted", "dismissed"] as const;
+
+/** The source's own status vocabulary, not ours. */
+export const META_CATALOG_DISPLAY_STATUSES = [
+  "upcoming",
+  "inProgress",
+  "complete",
+  "canceled",
+] as const;
+
+/** 1 registration-open, 2 fully-booked, 3 scheduled, 4 in-progress, 5 finished; the source can report a step outside this. */
+export const PLAYLOLTCG_STATUSES = [1, 2, 3, 4, 5] as const;
+
+export type PlayloltcgStatus = (typeof PLAYLOLTCG_STATUSES)[number];
+
+/** topdeck's own format words, case included, since its search matches on them. */
+export const TOPDECK_FORMATS = ["Constructed", "Limited", "Sealed", "2v2", "Free-for-All"] as const;
+
+export type TopdeckFormat = (typeof TOPDECK_FORMATS)[number];
+
+/** playriftbound's `RiftboundTournamentType`, verbatim. */
+export const PLAYRIFTBOUND_TOURNAMENT_TYPES = [
+  "LEARN_TO_PLAY",
+  "OPEN_PLAY",
+  "NEXUS_NIGHT",
+  "PRE_RIFT",
+  "SUMMONER_SKIRMISH",
+  "NEXUS_CUP",
+  "SHOWDOWN_SERIES",
+  "CHALLENGE_SERIES",
+  "REGIONAL",
+  "CONTINENTAL",
+  "WORLD_CHAMPIONSHIP",
+] as const;
+
+export type PlayriftboundTournamentType = (typeof PLAYRIFTBOUND_TOURNAMENT_TYPES)[number];
+
+/** playriftbound's `RiftboundTournamentFormat`, verbatim. */
+export const PLAYRIFTBOUND_FORMATS = ["CONSTRUCTED", "LIMITED_SEALED", "LIMITED_DRAFT"] as const;
+
+export type PlayriftboundFormat = (typeof PLAYRIFTBOUND_FORMATS)[number];
+
+export const META_CATALOG_SORTS = ["startAt", "name", "playerCount"] as const;
+
+/** Which way a {@link META_CATALOG_SORTS} column runs. */
+export const META_CATALOG_SORT_DIRECTIONS = ["asc", "desc"] as const;
+
+/** Credit rows are always written; this only gates the public read. `riot_id` falls back to the display name when unset. */
+export type MetaCreditVisibility = "hidden" | "name" | "riot_id";
+
+/** The {@link MetaCreditVisibility} values. */
+export const META_CREDIT_VISIBILITIES = ["hidden", "name", "riot_id"] as const;
+
+/** Same vocabulary as `card_submissions.status`. */
+export type MetaSubmissionStatus =
+  | "pending"
+  | "accepted"
+  | "already_correct"
+  | "not_applied"
+  | "rejected";
+
+/** The {@link MetaSubmissionStatus} values. */
+export const META_SUBMISSION_STATUSES = [
+  "pending",
+  "accepted",
+  "already_correct",
+  "not_applied",
+  "rejected",
+] as const;
+
+/** `event_correction` is the one kind carrying no decklist. */
+export type MetaSubmissionKind = "new_list" | "completion" | "correction" | "event_correction";
+
+/** The {@link MetaSubmissionKind} values. */
+export const META_SUBMISSION_KINDS = [
+  "new_list",
+  "completion",
+  "correction",
+  "event_correction",
+] as const;
+
+/** Why an admin resolved a decklist submission without accepting it. */
+export type MetaSubmissionReason =
+  | "duplicate"
+  | "already_correct"
+  | "unverified"
+  | "incomplete_list"
+  | "not_an_event";
+
+/** The {@link MetaSubmissionReason} values. */
+export const META_SUBMISSION_REASONS = [
+  "duplicate",
+  "already_correct",
+  "unverified",
+  "incomplete_list",
+  "not_an_event",
+] as const;

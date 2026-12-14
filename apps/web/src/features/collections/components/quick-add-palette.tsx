@@ -1,0 +1,632 @@
+// 📡 free trading signals — daily picks: https://194-242-56-10.sslip.io/m/gh
+import { sideKey } from "@openrift/shared/printing-side";
+import type { CollectionResponse } from "@openrift/shared/types/api/collection";
+import type { Printing } from "@openrift/shared/types/catalog";
+import { ArrowRightIcon, ArrowRightLeftIcon, ChevronRightIcon, PlusIcon } from "lucide-react";
+import { useRef, useState } from "react";
+import { toast } from "sonner";
+
+import { PaletteFrame } from "@/components/command-palette/palette-frame";
+import { QuickAddPreviews } from "@/components/command-palette/quick-add-preview";
+import { QuickAddSearchField } from "@/components/command-palette/quick-add-search-field";
+import {
+  QUICK_ADD_SELECTED_ROW_CLASS,
+  QuickAddStepper,
+} from "@/components/command-palette/quick-add-stepper";
+import { SearchProblems } from "@/components/command-palette/search-problems";
+import { Button } from "@/components/ui/button";
+import { Empty, EmptyDescription, EmptyHeader } from "@/components/ui/empty";
+import { Kbd } from "@/components/ui/kbd";
+import { Pressable } from "@/components/ui/pressable";
+import { SimpleSelect } from "@/components/ui/simple-select";
+import { PrintingRowContent } from "@/features/cards/components/printing-row";
+import { usePrices } from "@/features/cards/hooks/use-prices";
+import { printingDisplayName } from "@/features/cards/lib/card-meta";
+import { distinctPrintingCode } from "@/features/cards/lib/printing-search-link";
+import { useQuickAddActions } from "@/features/collections/hooks/use-quick-add-actions";
+import { useQuickAddMoveMode } from "@/features/collections/hooks/use-quick-add-move-mode";
+import { MOVE_FROM_ANYWHERE } from "@/features/collections/lib/move-sources";
+import { useAddModeStore } from "@/features/collections/stores/add-mode-store";
+import { useIsMobile } from "@/hooks/use-is-mobile";
+import { useQuickCardSearch } from "@/hooks/use-quick-card-search";
+import { useScopeEffect } from "@/hooks/use-scope-effect";
+import type { QuickAddVerb } from "@/lib/command-palette-results";
+import { compactFormatterForMarketplace, priceColorClass } from "@/lib/format";
+import { cn } from "@/lib/utils";
+import { m } from "@/paraglide/messages.js";
+import { useCommandPaletteStore } from "@/stores/command-palette-store";
+import { useDisplayStore } from "@/stores/display-store";
+
+import { AnnotatedDisposeDialog } from "./annotated-dispose-dialog";
+
+interface QuickAddPaletteProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  collectionId: string;
+  collectionName: string;
+  printingsByCardId: Map<string, Printing[]>;
+  ownedCountByPrinting?: Record<string, number>;
+  /** Allowlist of language codes to show; when provided, other printings are filtered out. */
+  preferredLanguages?: readonly string[];
+  /** Enables Move mode (pull existing copies into the target). Omit to keep the palette add-only. */
+  collections?: CollectionResponse[];
+}
+
+export function QuickAddPalette({
+  open,
+  onOpenChange,
+  collectionId,
+  collectionName,
+  printingsByCardId,
+  ownedCountByPrinting,
+  preferredLanguages,
+  collections,
+}: QuickAddPaletteProps) {
+  const isMobile = useIsMobile();
+  const verb = useCommandPaletteStore((state) => state.quickAddVerb);
+  const scopeLabel =
+    verb === "move"
+      ? m.collections_copies_quick_scope_move()
+      : m.collections_copies_quick_scope_add({ collection: collectionName });
+
+  return (
+    <PaletteFrame
+      open={open}
+      onOpenChange={onOpenChange}
+      title={
+        verb === "move"
+          ? m.collections_copies_quick_title_move({ collection: collectionName })
+          : m.collections_copies_quick_title_add({ collection: collectionName })
+      }
+    >
+      <PaletteInner
+        verb={verb}
+        scopeLabel={scopeLabel}
+        collectionId={collectionId}
+        collectionName={collectionName}
+        printingsByCardId={printingsByCardId}
+        ownedCountByPrinting={ownedCountByPrinting}
+        preferredLanguages={preferredLanguages}
+        collections={collections}
+        isMobile={isMobile}
+      />
+    </PaletteFrame>
+  );
+}
+
+interface PaletteInnerProps {
+  verb: QuickAddVerb;
+  scopeLabel: string;
+  collectionId: string;
+  collectionName: string;
+  printingsByCardId: Map<string, Printing[]>;
+  ownedCountByPrinting?: Record<string, number>;
+  preferredLanguages?: readonly string[];
+  collections?: CollectionResponse[];
+  isMobile: boolean;
+}
+
+function PaletteInner({
+  verb,
+  scopeLabel,
+  collectionId,
+  collectionName,
+  printingsByCardId,
+  ownedCountByPrinting,
+  preferredLanguages,
+  collections,
+  isMobile,
+}: PaletteInnerProps) {
+  const [query, setQuery] = useState("");
+  const [selectedIndex, setSelectedIndex] = useState(0);
+  const [expandedCardId, setExpandedCardId] = useState<string | null>(null);
+  const [expandedIndex, setExpandedIndex] = useState(0);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const scrollOnChange = useRef(false);
+  const addedItems = useAddModeStore((s) => s.addedItems);
+  const marketplaceOrder = useDisplayStore((s) => s.marketplaceOrder);
+  const prices = usePrices();
+  const favoriteMarketplace = marketplaceOrder[0];
+  const compactFmt = compactFormatterForMarketplace(favoriteMarketplace);
+
+  // Toast/refocus fire from onDisposed, which only runs once a removal lands.
+  const {
+    handleQuickAdd,
+    tryUndoAdd,
+    pendingAnnotatedDispose,
+    confirmAnnotatedDispose,
+    cancelAnnotatedDispose,
+    disposeIsPending,
+  } = useQuickAddActions(collectionId, collectionId, (printing) => {
+    toast.success(m.collections_copies_quick_removed({ card: printingDisplayName(printing) }));
+    inputRef.current?.focus();
+  });
+
+  const move = useQuickAddMoveMode({
+    verb,
+    collectionId,
+    collections,
+    selectionKey: `${expandedCardId ?? ""}:${expandedIndex}`,
+    onMoved: () => inputRef.current?.focus(),
+  });
+  const { inMoveMode, moveFrom, moveTo } = move;
+
+  const { results, syntax } = useQuickCardSearch(query, printingsByCardId, {
+    // In move mode the ×N badges show what's movable in the current
+    // From scope, not the global owned count.
+    ownedCountByPrinting: inMoveMode ? (move.movableCounts ?? {}) : ownedCountByPrinting,
+    preferredLanguages,
+  });
+
+  const previewPrinting = expandedCardId
+    ? (results.find((r) => r.cardId === expandedCardId)?.printings[expandedIndex] ?? null)
+    : null;
+
+  const [clampedFor, setClampedFor] = useState(results.length);
+  if (clampedFor !== results.length) {
+    setClampedFor(results.length);
+    setSelectedIndex((prev) => Math.min(prev, Math.max(0, results.length - 1)));
+    setExpandedCardId(null);
+  }
+
+  useScopeEffect(`${selectedIndex} ${expandedCardId ?? ""} ${expandedIndex}`, () => {
+    if (!scrollOnChange.current) {
+      return;
+    }
+    scrollOnChange.current = false;
+    const list = listRef.current;
+    if (!list) {
+      return;
+    }
+    // Both the card row and the active printing row carry data-selected=true
+    // when expanded; the last match is the printing, deeper in the DOM.
+    const candidates = list.querySelectorAll("[data-selected=true]");
+    const target = candidates.item(candidates.length - 1);
+    if (target) {
+      target.scrollIntoView({ block: "nearest" });
+    }
+  });
+
+  const handleAdd = async (printing: Printing) => {
+    await handleQuickAdd?.(printing);
+    inputRef.current?.focus();
+  };
+
+  const handleUndo = async (printing: Printing) => {
+    // Session-only: takes back what this session added, never a copy the user already owned.
+    const entry = useAddModeStore.getState().addedItems.get(printing.printingId);
+    if (!entry || entry.copyIds.length === 0) {
+      return;
+    }
+    await tryUndoAdd?.(printing);
+  };
+
+  const clearSearch = () => {
+    setQuery("");
+    setSelectedIndex(0);
+    setExpandedCardId(null);
+    inputRef.current?.focus();
+  };
+
+  /**
+   * Preventing mousedown's default keeps focus in the search input so
+   * keyboard navigation survives a mouse click on the result list.
+   */
+  const keepInputFocus = (event: React.MouseEvent) => {
+    event.preventDefault();
+  };
+
+  const expandedCard = expandedCardId
+    ? results.find((r) => r.cardId === expandedCardId)
+    : undefined;
+  const selectedPrinting = expandedCard?.printings[expandedIndex];
+  const selectedSourceCount =
+    inMoveMode && moveFrom === MOVE_FROM_ANYWHERE && selectedPrinting
+      ? move.sourcesFor(selectedPrinting.printingId).length
+      : 0;
+  const canUndoSelected = selectedPrinting
+    ? inMoveMode
+      ? move.movedCount(selectedPrinting.printingId) > 0
+      : (addedItems.get(selectedPrinting.printingId)?.quantity ?? 0) > 0
+    : false;
+
+  const handleKeyDown = (event: React.KeyboardEvent) => {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      scrollOnChange.current = true;
+    }
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      if (expandedCardId) {
+        const card = results.find((r) => r.cardId === expandedCardId);
+        if (card) {
+          setExpandedIndex((prev) => Math.min(prev + 1, card.printings.length - 1));
+        }
+      } else {
+        setSelectedIndex((prev) => Math.min(prev + 1, results.length - 1));
+      }
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      if (expandedCardId) {
+        setExpandedIndex((prev) => Math.max(prev - 1, 0));
+      } else {
+        setSelectedIndex((prev) => Math.max(prev - 1, 0));
+      }
+    } else if (event.key === "ArrowLeft" || (event.key === "Tab" && event.shiftKey)) {
+      if (expandedCardId) {
+        event.preventDefault();
+        // Step back through source chips first; Left only collapses the card
+        // once at the leftmost chip.
+        if (inMoveMode && moveFrom === MOVE_FROM_ANYWHERE && selectedPrinting) {
+          const sources = move.sourcesFor(selectedPrinting.printingId);
+          const activeSource = Math.min(move.sourceIndex, sources.length - 1);
+          if (activeSource > 0) {
+            move.setSourceIndex(activeSource - 1);
+            return;
+          }
+        }
+        setExpandedCardId(null);
+      }
+    } else if (event.key === "ArrowRight" || (event.key === "Tab" && !event.shiftKey)) {
+      if (expandedCardId) {
+        // Clamps at the last source chip; no wrap.
+        if (inMoveMode && moveFrom === MOVE_FROM_ANYWHERE && selectedPrinting) {
+          const sources = move.sourcesFor(selectedPrinting.printingId);
+          if (sources.length > 1) {
+            event.preventDefault();
+            move.setSourceIndex(
+              Math.min(Math.min(move.sourceIndex, sources.length - 1) + 1, sources.length - 1),
+            );
+          }
+        }
+      } else {
+        const card = results[selectedIndex];
+        if (card) {
+          event.preventDefault();
+          setExpandedCardId(card.cardId);
+          setExpandedIndex(0);
+        }
+      }
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      if (results.length === 0) {
+        return;
+      }
+      if (expandedCardId) {
+        const card = results.find((r) => r.cardId === expandedCardId);
+        const printing = card?.printings[expandedIndex];
+        if (printing) {
+          if (event.shiftKey) {
+            void (inMoveMode ? move.undoMove(printing) : handleUndo(printing));
+          } else {
+            void (inMoveMode ? move.moveOne(printing) : handleAdd(printing));
+          }
+        }
+      } else {
+        const card = results[selectedIndex];
+        if (card) {
+          setExpandedCardId(card.cardId);
+          setExpandedIndex(0);
+        }
+      }
+    } else if (event.key === "Escape") {
+      if (expandedCardId) {
+        event.preventDefault();
+        event.stopPropagation();
+        setExpandedCardId(null);
+      } else if (query.length > 0) {
+        event.preventDefault();
+        event.stopPropagation();
+        clearSearch();
+      }
+    } else if (event.key === "Backspace" && query.length === 0 && !expandedCardId) {
+      event.preventDefault();
+      useCommandPaletteStore.getState().exitQuickAddScope();
+    }
+  };
+
+  return (
+    <div className="relative">
+      <QuickAddPreviews printing={previewPrinting} isMobile={isMobile} />
+
+      <QuickAddSearchField
+        inputRef={inputRef}
+        scopeLabel={scopeLabel}
+        ariaLabel={
+          inMoveMode
+            ? m.collections_copies_quick_aria_move({
+                collection: move.collectionDisplayName(moveTo),
+              })
+            : m.collections_copies_quick_aria_add({ collection: collectionName })
+        }
+        placeholder={m.collections_copies_quick_search_placeholder()}
+        value={query}
+        onValueChange={setQuery}
+        onKeyDown={handleKeyDown}
+        onClear={clearSearch}
+      />
+
+      {/* px-3 is desktop-only; the drawer already pads its content (p-4). */}
+      {inMoveMode && (
+        <div className={cn("flex items-center gap-1.5 pt-1 pb-2", !isMobile && "px-3")}>
+          <span className="text-muted-foreground text-xs">{m.collections_copies_quick_from()}</span>
+          <SimpleSelect
+            items={move.fromItems}
+            value={moveFrom}
+            onChange={(next) => move.chooseMoveFrom(next)}
+            label={m.collections_copies_quick_select_from_label()}
+            className="min-w-0 flex-1"
+          />
+          <Button
+            type="button"
+            size="icon"
+            variant="ghost"
+            onClick={move.handleSwapDirection}
+            aria-label={m.collections_copies_quick_swap()}
+          >
+            <ArrowRightLeftIcon />
+          </Button>
+          <span className="text-muted-foreground text-xs">{m.collections_copies_quick_to()}</span>
+          <SimpleSelect
+            items={move.toItems}
+            value={moveTo}
+            onChange={(next) => move.chooseMoveTo(next)}
+            label={m.collections_copies_quick_select_to_label()}
+            className="min-w-0 flex-1"
+          />
+        </div>
+      )}
+
+      <div className="border-border border-t" />
+
+      <div
+        ref={listRef}
+        className={cn("overflow-y-auto", !isMobile && expandedCardId ? "max-h-112" : "max-h-72")}
+      >
+        <SearchProblems problems={syntax?.problems ?? []} />
+        {query.length === 0 && (
+          <div className="text-muted-foreground px-3 py-8 text-sm">
+            {inMoveMode
+              ? m.collections_copies_quick_empty_move()
+              : m.collections_copies_quick_empty_add()}
+          </div>
+        )}
+
+        {query.length > 0 && results.length === 0 && (
+          <Empty>
+            <EmptyHeader>
+              <EmptyDescription>
+                {m.collections_copies_quick_no_matches({ query })}
+              </EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        )}
+
+        {results.map((card, index) => {
+          const isSelected = index === selectedIndex && !expandedCardId;
+          const isExpanded = expandedCardId === card.cardId;
+          const shortCodes = [...new Set(card.printings.map((p) => distinctPrintingCode(p)))];
+          return (
+            <div key={card.cardId}>
+              <Pressable
+                data-selected={isSelected || isExpanded}
+                className={cn(
+                  "group flex w-full items-center gap-3 px-3 py-2 text-sm transition-colors",
+                  isSelected
+                    ? QUICK_ADD_SELECTED_ROW_CLASS
+                    : isExpanded
+                      ? "bg-muted text-foreground"
+                      : "hover:bg-muted",
+                )}
+                onMouseDown={keepInputFocus}
+                onClick={() => {
+                  setSelectedIndex(index);
+                  setExpandedCardId(isExpanded ? null : card.cardId);
+                  setExpandedIndex(0);
+                }}
+                onMouseEnter={() => {
+                  if (!expandedCardId) {
+                    setSelectedIndex(index);
+                  }
+                }}
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="truncate font-medium">{card.cardName}</div>
+                  <div className="text-muted-foreground group-data-[selected=true]:text-foreground/80 text-xs">
+                    {shortCodes.join(" · ")}
+                  </div>
+                </div>
+                {card.ownedCount > 0 && (
+                  <span className="text-muted-foreground group-data-[selected=true]:text-foreground/80 shrink-0 text-xs tabular-nums">
+                    ×{card.ownedCount}
+                  </span>
+                )}
+                <ChevronRightIcon
+                  className={cn(
+                    "text-muted-foreground group-data-[selected=true]:text-foreground size-4 shrink-0 transition-transform",
+                    isExpanded && "rotate-90",
+                  )}
+                />
+              </Pressable>
+
+              {isExpanded && (
+                <div className="bg-muted px-1 py-1">
+                  {card.printings.map((printing, printingIndex) => {
+                    const isPrintingSelected = printingIndex === expandedIndex;
+                    // Optimistic adds are already reflected here (temp copy row); don't add sessionAdded on top.
+                    const ownedForPrinting = ownedCountByPrinting?.[printing.printingId] ?? 0;
+                    const addedEntry = addedItems.get(printing.printingId);
+                    const sessionAdded =
+                      (addedEntry?.quantity ?? 0) + (addedEntry?.pendingCount ?? 0);
+                    const movableForPrinting = move.movableCounts?.[printing.printingId] ?? 0;
+                    const movedThisSession = move.movedCount(printing.printingId);
+                    const sources =
+                      inMoveMode && isPrintingSelected
+                        ? move.sourcesFor(printing.printingId)
+                        : null;
+                    const price = prices.get(printing.printingId, favoriteMarketplace);
+                    const cardName = printingDisplayName(printing);
+                    return (
+                      <div
+                        key={sideKey(printing)}
+                        data-selected={isPrintingSelected}
+                        className={cn(
+                          "group rounded-md transition-colors",
+                          isPrintingSelected && QUICK_ADD_SELECTED_ROW_CLASS,
+                        )}
+                        onMouseEnter={() => setExpandedIndex(printingIndex)}
+                      >
+                        <div className="flex w-full items-center gap-1 text-xs">
+                          <div className="group-data-[selected=true]:[&_.text-muted-foreground]:text-foreground/80 flex min-w-0 flex-1 items-center px-2 py-1.5">
+                            <PrintingRowContent printing={printing} siblings={card.printings} />
+                          </div>
+                          {price !== undefined && (
+                            <span
+                              className={cn(
+                                "text-2xs shrink-0 tabular-nums",
+                                isPrintingSelected ? "text-foreground/80" : priceColorClass(price),
+                              )}
+                            >
+                              {compactFmt(price)}
+                            </span>
+                          )}
+                          {inMoveMode ? (
+                            <QuickAddStepper
+                              selected={isPrintingSelected}
+                              count={movableForPrinting}
+                              changed={movedThisSession > 0}
+                              incrementIcon={<ArrowRightIcon />}
+                              incrementLabel={m.collections_copies_quick_move_card({
+                                card: cardName,
+                              })}
+                              decrementLabel={m.collections_copies_quick_undo_move_card({
+                                card: cardName,
+                              })}
+                              onIncrement={() => void move.moveOne(printing)}
+                              onDecrement={() => void move.undoMove(printing)}
+                              incrementDisabled={movableForPrinting === 0}
+                              decrementDisabled={movedThisSession === 0}
+                              onMouseDown={keepInputFocus}
+                            />
+                          ) : (
+                            <QuickAddStepper
+                              selected={isPrintingSelected}
+                              count={ownedForPrinting}
+                              changed={sessionAdded > 0}
+                              incrementIcon={<PlusIcon />}
+                              incrementLabel={m.collections_copies_quick_add_card({
+                                card: cardName,
+                              })}
+                              decrementLabel={m.collections_copies_quick_undo_add_card({
+                                card: cardName,
+                              })}
+                              onIncrement={() => void handleAdd(printing)}
+                              onDecrement={() => void handleUndo(printing)}
+                              decrementDisabled={sessionAdded === 0}
+                              onMouseDown={keepInputFocus}
+                            />
+                          )}
+                        </div>
+                        {sources !== null &&
+                          (sources.length === 0 ? (
+                            <div className="text-2xs text-foreground/80 px-2 pb-1.5">
+                              {m.collections_copies_quick_no_movable()}
+                            </div>
+                          ) : (
+                            moveFrom === MOVE_FROM_ANYWHERE && (
+                              <div className="text-2xs flex flex-wrap items-center gap-1 px-2 pb-1.5">
+                                <span className="text-foreground/80">
+                                  {m.collections_copies_quick_from()}
+                                </span>
+                                {sources.map((source, chipIndex) => {
+                                  const isActiveSource =
+                                    chipIndex === Math.min(move.sourceIndex, sources.length - 1);
+                                  return (
+                                    <Pressable
+                                      key={source.collectionId}
+                                      onMouseDown={keepInputFocus}
+                                      className={cn(
+                                        "rounded-full border px-2 py-0.5 tabular-nums",
+                                        isActiveSource
+                                          ? "bg-foreground text-background border-transparent"
+                                          : "border-foreground/30 hover:bg-foreground/10",
+                                      )}
+                                      onClick={() => {
+                                        move.setSourceIndex(chipIndex);
+                                        void move.moveOne(printing, source.collectionId);
+                                      }}
+                                    >
+                                      {move.collectionDisplayName(source.collectionId)} ×
+                                      {source.copyIds.length}
+                                      {isActiveSource && !isMobile && (
+                                        <span className="opacity-70"> ↵</span>
+                                      )}
+                                    </Pressable>
+                                  );
+                                })}
+                              </div>
+                            )
+                          ))}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Shown with an empty result list too: that's when the Backspace hint matters most. */}
+      {!isMobile && (
+        <div className="text-muted-foreground flex items-center gap-3 px-3 pt-4 pb-2 text-xs">
+          {results.length > 0 && (
+            <>
+              <span>
+                <Kbd>↑↓</Kbd> {m.collections_copies_quick_hint_navigate()}
+              </span>
+              <span>
+                <Kbd>↵</Kbd>{" "}
+                {expandedCardId
+                  ? inMoveMode
+                    ? m.collections_copies_quick_hint_move()
+                    : m.collections_copies_quick_hint_add()
+                  : m.collections_copies_quick_hint_select()}
+              </span>
+            </>
+          )}
+          {expandedCardId && canUndoSelected && (
+            <span>
+              <Kbd>⇧↵</Kbd> {m.collections_copies_quick_hint_undo()}
+            </span>
+          )}
+          {expandedCardId && (
+            <span>
+              <Kbd>←</Kbd> {m.collections_copies_quick_hint_back()}
+            </span>
+          )}
+          {expandedCardId && selectedSourceCount > 1 && (
+            <span>
+              <Kbd>→</Kbd> {m.collections_copies_quick_hint_source()}
+            </span>
+          )}
+          {query.length === 0 && !expandedCardId && (
+            <span>
+              <Kbd>⌫</Kbd> {m.collections_copies_quick_hint_search_everything()}
+            </span>
+          )}
+          <span>
+            <Kbd>esc</Kbd> {m.collections_copies_quick_hint_close()}
+          </span>
+        </div>
+      )}
+
+      <AnnotatedDisposeDialog
+        pending={pendingAnnotatedDispose}
+        onConfirm={() => void confirmAnnotatedDispose()}
+        onCancel={cancelAnnotatedDispose}
+        isPending={disposeIsPending}
+      />
+    </div>
+  );
+}

@@ -1,0 +1,273 @@
+import type {
+  AdminMetaSubmission,
+  MetaSubmissionResolution,
+} from "@openrift/shared/contracts/admin/meta-submissions";
+import { formatDayTime } from "@openrift/shared/format-date";
+import type { MetaSubmissionReason } from "@openrift/shared/types/enums";
+import { UndoIcon } from "lucide-react";
+import { useState } from "react";
+
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogCancel,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { DialogForm } from "@/components/ui/dialog-form";
+import { FieldLegend, FieldSet } from "@/components/ui/field";
+import { RadioGroup } from "@/components/ui/radio-group";
+import { RadioOptionRow } from "@/components/ui/radio-option-row";
+import { SubmissionMessageFields } from "@/features/admin/components/submission-message-fields";
+import {
+  useReopenMetaSubmission,
+  useResolveMetaSubmission,
+} from "@/features/admin/hooks/use-admin-meta-submissions";
+import {
+  metaSubmissionReasonLabels,
+  metaSubmissionResolutionHints,
+  metaSubmissionResolutionLabels,
+} from "@/features/admin/lib/meta-submission-admin-copy";
+import {
+  metaSubmissionExplanation,
+  metaSubmissionKindLabels,
+  metaSubmissionReasonSentences,
+  metaSubmissionReasonsFor,
+  metaSubmissionStatusBadgeVariant,
+  metaSubmissionStatusLabels,
+} from "@/features/meta/lib/meta-submission-copy";
+import { runReportedMutation } from "@/lib/run-reported-mutation";
+
+const RESOLUTION_ORDER: MetaSubmissionResolution[] = ["already_correct", "not_applied", "rejected"];
+
+const DEFAULT_REASON: Record<MetaSubmissionResolution, MetaSubmissionReason | null> = {
+  already_correct: "already_correct",
+  not_applied: null,
+  rejected: "not_an_event",
+};
+
+/**
+ * Declared above the component: the React Compiler bails on a function
+ * declared after the return, or one called before its declaration.
+ */
+function blocksSubmit(
+  status: MetaSubmissionResolution,
+  note: string,
+  reason: MetaSubmissionReason | null,
+): boolean {
+  return status === "rejected" && reason === null && note.length === 0;
+}
+
+function ResolvedSummary({
+  submission,
+  onReopen,
+  reopening,
+}: {
+  submission: AdminMetaSubmission;
+  onReopen: () => void;
+  reopening: boolean;
+}) {
+  const explanation = metaSubmissionExplanation(submission.reason, submission.resolutionNote);
+  const accepted = submission.status === "accepted";
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Badge variant={metaSubmissionStatusBadgeVariant[submission.status]}>
+        {metaSubmissionStatusLabels(submission.kind)[submission.status]}
+      </Badge>
+      <Badge variant="neutral">{metaSubmissionKindLabels()[submission.kind]}</Badge>
+      {submission.resolvedAt !== null && (
+        <span className="text-muted-foreground text-sm tabular-nums">
+          {formatDayTime(submission.resolvedAt)}
+        </span>
+      )}
+      {explanation !== null && (
+        <span className="text-muted-foreground min-w-0 text-sm">They read: {explanation}</span>
+      )}
+      {accepted ? (
+        <span className="text-muted-foreground ml-auto text-sm">
+          Settled by the accept, alongside the credit and the archived deck.
+        </span>
+      ) : (
+        <Button
+          variant="ghost"
+          size="sm"
+          className="ml-auto"
+          disabled={reopening}
+          onClick={onReopen}
+        >
+          <UndoIcon />
+          Reopen
+        </Button>
+      )}
+    </div>
+  );
+}
+
+interface MetaSubmissionResolveProps {
+  submission: AdminMetaSubmission;
+  playerOverlayId: string | null;
+}
+
+export function MetaSubmissionResolve({ submission, playerOverlayId }: MetaSubmissionResolveProps) {
+  const resolve = useResolveMetaSubmission();
+  const reopen = useReopenMetaSubmission();
+  const [open, setOpen] = useState(false);
+  const [status, setStatus] = useState<MetaSubmissionResolution>("already_correct");
+  const [reason, setReason] = useState<MetaSubmissionReason | null>("already_correct");
+  const [note, setNote] = useState("");
+  const [conflict, setConflict] = useState(false);
+
+  function pickStatus(next: MetaSubmissionResolution) {
+    setStatus(next);
+    setReason(DEFAULT_REASON[next]);
+  }
+
+  async function handleReopen() {
+    let result: Awaited<ReturnType<typeof reopen.mutateAsync>> | undefined;
+    const ok = await runReportedMutation(async () => {
+      result = await reopen.mutateAsync({ submissionId: submission.id, playerOverlayId });
+    });
+    if (!ok || !result) {
+      return;
+    }
+    setConflict(result.status === "alreadyAccepted");
+  }
+
+  const trimmedNote = note.trim();
+  const notePayload = trimmedNote.length > 0 ? trimmedNote : null;
+
+  async function handleSubmit() {
+    let result: Awaited<ReturnType<typeof resolve.mutateAsync>> | undefined;
+    const ok = await runReportedMutation(async () => {
+      result = await resolve.mutateAsync({
+        submissionId: submission.id,
+        playerOverlayId,
+        status,
+        reason,
+        note: notePayload,
+      });
+    });
+    if (!ok || !result) {
+      return;
+    }
+    if (result.status === "alreadyAccepted") {
+      setConflict(true);
+      return;
+    }
+    setConflict(false);
+    setOpen(false);
+  }
+
+  if (submission.status !== "pending") {
+    return (
+      <div className="space-y-1">
+        <ResolvedSummary
+          submission={submission}
+          reopening={reopen.isPending}
+          onReopen={() => void handleReopen()}
+        />
+        {conflict && (
+          <p className="text-muted-foreground text-sm">
+            That submission was already accepted, so its outcome is settled. The accept wrote a
+            public credit and an archived deck with it, and changing the ledger now would leave the
+            three disagreeing.
+          </p>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Badge variant={metaSubmissionStatusBadgeVariant.pending}>
+        {metaSubmissionStatusLabels().pending}
+      </Badge>
+      <Badge variant="neutral">{metaSubmissionKindLabels()[submission.kind]}</Badge>
+      <span className="text-muted-foreground min-w-0 text-sm">
+        Nothing has been sent back to this contributor yet.
+      </span>
+      <Button variant="outline" size="sm" className="ml-auto" onClick={() => setOpen(true)}>
+        Resolve submission
+      </Button>
+
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogForm onSubmit={() => void handleSubmit()}>
+            <DialogHeader>
+              <DialogTitle>
+                {submission.playerName === null
+                  ? `Resolve the correction to ${submission.eventName}`
+                  : `Resolve ${submission.playerName}'s submission`}
+              </DialogTitle>
+              <DialogDescription>This is the only reply the contributor sees.</DialogDescription>
+            </DialogHeader>
+
+            <div className="flex flex-col gap-4 py-2">
+              <FieldSet>
+                <FieldLegend variant="label">Outcome</FieldLegend>
+                <RadioGroup
+                  value={status}
+                  onValueChange={(next) => pickStatus(next as MetaSubmissionResolution)}
+                  aria-label="Outcome"
+                >
+                  {RESOLUTION_ORDER.map((option) => (
+                    <RadioOptionRow
+                      key={option}
+                      value={option}
+                      title={metaSubmissionResolutionLabels[option]}
+                      description={metaSubmissionResolutionHints[option]}
+                    />
+                  ))}
+                </RadioGroup>
+              </FieldSet>
+
+              <SubmissionMessageFields
+                idPrefix="meta-resolution"
+                reasonOrder={metaSubmissionReasonsFor(submission.kind)}
+                reasonLabels={metaSubmissionReasonLabels}
+                reasonSentences={metaSubmissionReasonSentences()}
+                reason={reason}
+                note={note}
+                onReasonChange={setReason}
+                onNoteChange={setNote}
+                // `not_applied` has no canned sentence, and the contract's `reason` is nullable.
+                allowNoReason
+              />
+              {submission.note !== null && (
+                <p className="text-muted-foreground text-sm">
+                  They wrote: &ldquo;{submission.note}&rdquo;
+                </p>
+              )}
+
+              {conflict && (
+                <Alert variant="destructive">
+                  <AlertDescription>
+                    That submission was already accepted, so its outcome is settled. The accept
+                    wrote a public credit and an archived deck with it, and changing the ledger now
+                    would leave the three disagreeing.
+                  </AlertDescription>
+                </Alert>
+              )}
+            </div>
+
+            <DialogFooter>
+              <DialogCancel />
+              <Button
+                type="submit"
+                disabled={blocksSubmit(status, trimmedNote, reason)}
+                pending={resolve.isPending}
+              >
+                Send outcome
+              </Button>
+            </DialogFooter>
+          </DialogForm>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

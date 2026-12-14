@@ -1,0 +1,197 @@
+// 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+import { makeCatalogReference } from "@openrift/shared/test-factories";
+import type {
+  CatalogResponse,
+  CatalogResponseCardValue,
+  CatalogResponsePrintingValue,
+} from "@openrift/shared/types/api/catalog";
+import { QueryClient } from "@tanstack/react-query";
+import { describe, expect, it, beforeEach, afterEach, vi } from "vitest";
+
+// No TanStack Start server runs in the vitest/jsdom environment.
+vi.mock("@tanstack/react-start", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  createServerFn: () => {
+    const chain = {
+      handler: (fn: (...args: unknown[]) => unknown) => fn,
+      middleware: () => chain,
+      validator: () => chain,
+    };
+    return chain;
+  },
+}));
+
+// The real serverCache is a long-lived singleton; use a test-local instance.
+vi.mock("@/lib/server-cache", async () => {
+  const { QueryClient: QC } = await import("@tanstack/react-query");
+  return { serverCache: new QC({ defaultOptions: { queries: { retry: false } } }) };
+});
+
+// Must import after the mock so the mock is applied.
+const { serverCache } = await import("@/lib/server-cache");
+const { catalogQueryOptions, completeCatalogEntry } =
+  await import("@/features/cards/lib/catalog-queries");
+
+const CARD_A_ID = "00000000-0000-0000-0000-000000000001";
+const CARD_B_ID = "00000000-0000-0000-0000-000000000002";
+const PRINTING_A_ID = "00000000-0000-0000-0000-000000000011";
+const PRINTING_B_ID = "00000000-0000-0000-0000-000000000012";
+const SET_ID = "00000000-0000-0000-0000-000000000099";
+
+const stubCardValue: CatalogResponseCardValue = {
+  slug: "RB1-001",
+  name: "Test Card",
+  types: ["unit"],
+  superTypes: [],
+  domains: [],
+  tokenCardIds: [],
+  might: 1,
+  energy: 1,
+  power: 1,
+  keywords: [],
+  tags: [],
+  mightBonus: 0,
+  maxCopiesOverride: null,
+  additionalLegendCount: null,
+  errata: [],
+  bans: [],
+  numberedSetSlugs: [],
+};
+
+function stubPrintingValue(
+  overrides: Partial<CatalogResponsePrintingValue> = {},
+): CatalogResponsePrintingValue {
+  return {
+    shortCode: "RB1-001",
+    setId: SET_ID,
+    rarity: "common",
+    artVariant: "normal",
+    isSigned: false,
+    isOvernumbered: false,
+    markers: [],
+    distributionChannels: [],
+    finish: "normal",
+    size: "standard",
+    images: [],
+    artist: "Artist",
+    publicCode: "rb1-001",
+    printedRulesText: null,
+    printedEffectText: null,
+    flavorText: null,
+    printedName: null,
+    printedYear: null,
+    comment: null,
+    language: "EN",
+    cardId: CARD_A_ID,
+    canonicalRank: 0,
+    ...overrides,
+  };
+}
+
+const CATALOG_RESPONSE: CatalogResponse = {
+  sets: [
+    {
+      id: SET_ID,
+      slug: "RB1",
+      name: "First Set",
+      releases: {},
+      setType: "main",
+    },
+  ],
+  cards: {
+    [CARD_A_ID]: { ...stubCardValue, name: "Card A" },
+    [CARD_B_ID]: { ...stubCardValue, slug: "RB1-002", name: "Card B" },
+  },
+  printings: {
+    [PRINTING_A_ID]: stubPrintingValue({
+      cardId: CARD_A_ID,
+    }),
+    [PRINTING_B_ID]: stubPrintingValue({
+      shortCode: "RB1-002",
+      cardId: CARD_B_ID,
+    }),
+  },
+  ...makeCatalogReference(),
+};
+
+describe("useCards", () => {
+  beforeEach(() => {
+    vi.stubGlobal("fetch", vi.fn());
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    serverCache.clear();
+  });
+
+  it("fetches and returns catalog data", async () => {
+    (fetch as ReturnType<typeof vi.fn>).mockImplementation(() =>
+      Promise.resolve(Response.json(CATALOG_RESPONSE)),
+    );
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const { catalog: raw } = await queryClient.query({ ...catalogQueryOptions, select: undefined });
+
+    expect(Object.keys(raw.printings)).toHaveLength(2);
+    expect(raw.sets).toEqual([
+      {
+        id: SET_ID,
+        slug: "RB1",
+        name: "First Set",
+        releases: {},
+        setType: "main",
+      },
+    ]);
+  });
+
+  it("enrichCatalog joins card data onto printings and restores ids", () => {
+    const select = catalogQueryOptions.select!;
+    const enriched = select(completeCatalogEntry(CATALOG_RESPONSE));
+
+    expect(enriched.allPrintings).toHaveLength(2);
+
+    const printingA = enriched.printingsById[PRINTING_A_ID];
+    const printingB = enriched.printingsById[PRINTING_B_ID];
+
+    expect(printingA?.printingId).toBe(PRINTING_A_ID);
+    expect(printingA?.cardId).toBe(CARD_A_ID);
+    expect(printingA?.card.name).toBe("Card A");
+    expect(printingB?.card.name).toBe("Card B");
+
+    expect(enriched.cardsById[CARD_A_ID]?.name).toBe("Card A");
+    expect(enriched.cardsById[CARD_B_ID]?.name).toBe("Card B");
+
+    expect(enriched.printingsByCardId.get(CARD_A_ID)).toHaveLength(1);
+    expect(enriched.printingsByCardId.get(CARD_B_ID)).toHaveLength(1);
+
+    expect(enriched.sets).toEqual([
+      {
+        id: SET_ID,
+        slug: "RB1",
+        name: "First Set",
+        releases: {},
+        setType: "main",
+      },
+    ]);
+  });
+
+  it("throws an Error when catalog fetch fails", async () => {
+    (fetch as ReturnType<typeof vi.fn>).mockImplementation(() =>
+      Promise.resolve(Response.json({}, { status: 500 })),
+    );
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    try {
+      await queryClient.query(catalogQueryOptions);
+      expect.fail("should have thrown");
+    } catch (error) {
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toBe("Couldn't load catalog");
+    }
+  });
+});

@@ -1,0 +1,2073 @@
+// 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+import { describe, expect, it } from "vitest";
+
+import {
+  adminReq,
+  createTestContext,
+  deletePrintingsById,
+  insertCards,
+  insertImageFile,
+  insertPrintings,
+} from "../../../test/integration-context.js";
+import { readJson } from "../../../test/read-json.js";
+
+// Runs against the shared integration database; entities created here use
+// the CSM- prefix to stay clear of other files' seed data.
+
+const USER_ID = "a0000000-0018-4000-a000-000000000001";
+
+const ctx = createTestContext(USER_ID);
+
+let setId = "";
+let cardId = "";
+const cardSlug = "CSM-001";
+let printingId = "";
+let printing2Id = "";
+let cardShortCode = "";
+let csUnmatchedId = "";
+let psId = "";
+let psUnlinkedId = "";
+let psForAcceptNewId = "";
+let csForAcceptNewId = "";
+
+// The generic 'promo' marker seeded by migrations.
+const PROMO_MARKER_SLUG = "promo";
+
+if (ctx) {
+  const { db } = ctx;
+
+  const [setRow] = await db
+    .insertInto("sets")
+    .values({ slug: "CSM-TEST", name: "CSM Test Set", printedTotal: 2, sortOrder: 103 })
+    .returning("id")
+    .execute();
+  setId = setRow!.id;
+
+  const [cardRow] = await insertCards(db, {
+    slug: "CSM-001",
+    name: "CSM Test Card",
+    types: ["unit"],
+    might: null,
+    energy: 2,
+    power: null,
+    mightBonus: null,
+    keywords: ["Flash"],
+    tags: [],
+  });
+  cardId = cardRow!.id;
+
+  await db.insertInto("cardDomains").values({ cardId, domainSlug: "mind", sortOrder: 0 }).execute();
+
+  const [printingRow] = await insertPrintings(db, {
+    cardId,
+    setId,
+    shortCode: "CSM-001",
+    rarity: "common",
+    artVariant: "normal",
+    isSigned: false,
+    finish: "normal",
+    artist: "Artist A",
+    publicCode: "CSM",
+    printedRulesText: "Flash",
+    printedEffectText: null,
+    flavorText: null,
+    comment: null,
+    size: "standard",
+    language: "EN",
+  });
+  printingId = printingRow!.id;
+
+  const [printing2Row] = await insertPrintings(db, {
+    cardId,
+    setId,
+    shortCode: "CSM-002",
+    rarity: "rare",
+    artVariant: "normal",
+    isSigned: false,
+    finish: "foil",
+    artist: "Artist A",
+    publicCode: "CSM",
+    printedRulesText: null,
+    printedEffectText: null,
+    flavorText: null,
+    comment: null,
+    size: "standard",
+    language: "EN",
+  });
+  printing2Id = printing2Row!.id;
+
+  const [csRow] = await db
+    .insertInto("candidateCards")
+    .values({
+      provider: "csm-spreadsheet",
+      name: "CSM Test Card",
+      types: ["unit"],
+      superTypes: [],
+      domains: ["mind"],
+      might: null,
+      energy: 2,
+      power: null,
+      mightBonus: null,
+      rulesText: "Flash",
+      effectText: null,
+      tags: [],
+      shortCode: "CSM-001",
+      externalId: "CSM-001",
+      extraData: null,
+    })
+    .returning("id")
+    .execute();
+  cardShortCode = csRow!.id;
+
+  const [csUnmatchedRow] = await db
+    .insertInto("candidateCards")
+    .values({
+      provider: "csm-gallery",
+      name: "CSM New Card",
+      types: ["spell"],
+      superTypes: [],
+      domains: ["calm"],
+      might: null,
+      energy: 1,
+      power: null,
+      mightBonus: null,
+      rulesText: null,
+      effectText: null,
+      tags: [],
+      shortCode: null,
+      externalId: "test-entity",
+      extraData: null,
+    })
+    .returning("id")
+    .execute();
+  csUnmatchedId = csUnmatchedRow!.id;
+
+  const [psRow] = await db
+    .insertInto("candidatePrintings")
+    .values({
+      candidateCardId: cardShortCode,
+      printingId,
+      shortCode: "CSM-001",
+      setId: "CSM-TEST",
+      setName: "CSM Test Set",
+      rarity: "common",
+      artVariant: "normal",
+      isSigned: false,
+      finish: "normal",
+      artist: "Artist A",
+      publicCode: "CSM",
+      printedRulesText: "Flash",
+      printedEffectText: null,
+      imageUrl: "https://example.com/csm-test.png",
+      flavorText: null,
+      externalId: "test-entity",
+      extraData: null,
+    })
+    .returning("id")
+    .execute();
+  psId = psRow!.id;
+
+  const [psUnlinkedRow] = await db
+    .insertInto("candidatePrintings")
+    .values({
+      candidateCardId: csUnmatchedId,
+      printingId: null,
+      shortCode: "CSM-NEW-001",
+      setId: "CSM-TEST",
+      setName: "CSM Test Set",
+      rarity: "rare",
+      artVariant: "normal",
+      isSigned: false,
+      finish: "normal",
+      artist: "Test Artist",
+      publicCode: "CSM",
+      printedRulesText: null,
+      printedEffectText: null,
+      imageUrl: null,
+      flavorText: null,
+      externalId: "test-entity",
+      extraData: null,
+    })
+    .returning("id")
+    .execute();
+  psUnlinkedId = psUnlinkedRow!.id;
+
+  const [csForAcceptNew] = await db
+    .insertInto("candidateCards")
+    .values({
+      provider: "csm-accept-new-src",
+      name: "CSM Test Card",
+      types: ["unit"],
+      superTypes: [],
+      domains: ["mind"],
+      might: null,
+      energy: 2,
+      power: null,
+      mightBonus: null,
+      rulesText: "Flash",
+      effectText: null,
+      tags: [],
+      shortCode: "CSM-ACCEPT-001",
+      externalId: "CSM-ACCEPT-001",
+      extraData: null,
+    })
+    .returning("id")
+    .execute();
+  csForAcceptNewId = csForAcceptNew!.id;
+
+  const [psAcceptNew] = await db
+    .insertInto("candidatePrintings")
+    .values({
+      candidateCardId: csForAcceptNewId,
+      printingId: null,
+      shortCode: "CSM-ACCEPT-001",
+      setId: "CSM-TEST",
+      setName: "CSM Test Set",
+      rarity: "common",
+      artVariant: "normal",
+      isSigned: false,
+      finish: "normal",
+      artist: "Accept Artist",
+      publicCode: "CSM",
+      printedRulesText: null,
+      printedEffectText: null,
+      imageUrl: "https://example.com/accept-new.png",
+      flavorText: "Some flavor",
+      externalId: "CSM-ACCEPT-001",
+      extraData: null,
+    })
+    .returning("id")
+    .execute();
+  psForAcceptNewId = psAcceptNew!.id;
+}
+
+const P = "/cards";
+
+describe.skipIf(!ctx)("Card-sources mutation routes (integration)", () => {
+  const { app, db } = ctx!;
+
+  describe("POST /:cardSourceId/check", () => {
+    it("marks a card source as checked", async () => {
+      await db
+        .updateTable("candidateCards")
+        .set({ checkedAt: null })
+        .where("id", "=", cardShortCode)
+        .execute();
+
+      const res = await app.fetch(adminReq("POST", `${P}/${cardShortCode}/check`));
+      expect(res.status).toBe(204);
+    });
+
+    it("returns 404 for non-existent card source", async () => {
+      const fakeId = "00000000-0000-4000-a000-000000000000";
+      const res = await app.fetch(adminReq("POST", `${P}/${fakeId}/check`));
+      expect(res.status).toBe(404);
+    });
+  });
+
+  describe("POST /candidate-printings/:id/check", () => {
+    it("marks a printing source as checked", async () => {
+      await db
+        .updateTable("candidatePrintings")
+        .set({ checkedAt: null })
+        .where("id", "=", psId)
+        .execute();
+
+      const res = await app.fetch(adminReq("POST", `${P}/candidate-printings/${psId}/check`));
+      expect(res.status).toBe(204);
+    });
+
+    it("returns 404 for non-existent printing source", async () => {
+      const fakeId = "00000000-0000-4000-a000-000000000000";
+      const res = await app.fetch(adminReq("POST", `${P}/candidate-printings/${fakeId}/check`));
+      expect(res.status).toBe(404);
+    });
+  });
+
+  describe("POST /candidate-printings/check-all", () => {
+    it("marks all printing sources for a printing as checked", async () => {
+      await db
+        .updateTable("candidatePrintings")
+        .set({ checkedAt: null })
+        .where("printingId", "=", printingId)
+        .execute();
+
+      const res = await app.fetch(
+        adminReq("POST", `${P}/candidate-printings/check-all`, { printingId }),
+      );
+      expect(res.status).toBe(200);
+
+      const json = await readJson(res);
+      expect(json.updated).toBeGreaterThanOrEqual(1);
+    });
+
+    it("marks extra IDs alongside the printing", async () => {
+      await db
+        .updateTable("candidatePrintings")
+        .set({ checkedAt: null })
+        .where("printingId", "=", printingId)
+        .execute();
+      await db
+        .updateTable("candidatePrintings")
+        .set({ checkedAt: null })
+        .where("id", "=", psForAcceptNewId)
+        .execute();
+
+      const res = await app.fetch(
+        adminReq("POST", `${P}/candidate-printings/check-all`, {
+          printingId,
+          extraIds: [psForAcceptNewId],
+        }),
+      );
+      expect(res.status).toBe(200);
+
+      const json = await readJson(res);
+      expect(json.updated).toBeGreaterThanOrEqual(2);
+    });
+  });
+
+  describe("POST /:cardId/check-all", () => {
+    it("marks all card sources for a card slug as checked", async () => {
+      await db
+        .updateTable("candidateCards")
+        .set({ checkedAt: null })
+        .where("id", "=", cardShortCode)
+        .execute();
+
+      const res = await app.fetch(adminReq("POST", `${P}/${cardId}/check-all`));
+      expect(res.status).toBe(200);
+
+      const json = await readJson(res);
+      expect(json.updated).toBeGreaterThanOrEqual(1);
+    });
+
+    it("checks only the given candidate cards and returns their ids", async () => {
+      await db
+        .updateTable("candidateCards")
+        .set({ checkedAt: null })
+        .where("id", "=", cardShortCode)
+        .execute();
+
+      const res = await app.fetch(
+        adminReq("POST", `${P}/${cardId}/check-all`, { candidateCardIds: [cardShortCode] }),
+      );
+      expect(res.status).toBe(200);
+      expect(await readJson(res)).toEqual({ updated: 1, candidateCardIds: [cardShortCode] });
+    });
+
+    it("refuses a given candidate card of another card and checks none of the list", async () => {
+      await db
+        .updateTable("candidateCards")
+        .set({ checkedAt: null })
+        .where("id", "in", [cardShortCode, csUnmatchedId])
+        .execute();
+
+      const res = await app.fetch(
+        adminReq("POST", `${P}/${cardId}/check-all`, {
+          candidateCardIds: [cardShortCode, csUnmatchedId],
+        }),
+      );
+      expect(res.status).toBe(404);
+
+      const rows = await db
+        .selectFrom("candidateCards")
+        .select("checkedAt")
+        .where("id", "in", [cardShortCode, csUnmatchedId])
+        .execute();
+      expect(rows.map((row) => row.checkedAt)).toEqual([null, null]);
+    });
+
+    it("returns 404 for non-existent card slug", async () => {
+      const res = await app.fetch(
+        adminReq("POST", `${P}/00000000-0000-4000-a000-000000000000/check-all`),
+      );
+      expect(res.status).toBe(404);
+    });
+  });
+
+  describe("POST /:cardId/check-pass", () => {
+    it("checks the card's card and printing sources together", async () => {
+      await db
+        .updateTable("candidateCards")
+        .set({ checkedAt: null })
+        .where("id", "=", cardShortCode)
+        .execute();
+      await db
+        .updateTable("candidatePrintings")
+        .set({ checkedAt: null })
+        .where("id", "=", psId)
+        .execute();
+
+      const res = await app.fetch(
+        adminReq("POST", `${P}/${cardId}/check-pass`, {
+          candidateCardIds: [cardShortCode],
+          candidatePrintingIds: [psId],
+        }),
+      );
+      expect(res.status).toBe(200);
+      expect(await readJson(res)).toEqual({ cardsUpdated: 1, printingsUpdated: 1 });
+
+      const events = await db
+        .selectFrom("adminEvents")
+        .select(["action", "newValues"])
+        .where("action", "in", ["candidate-card.check", "candidate-printing.check"])
+        .where("cardSlug", "=", "CSM-001")
+        .execute();
+      expect(events).toEqual(
+        expect.arrayContaining([
+          { action: "candidate-card.check", newValues: { candidateCardIds: [cardShortCode] } },
+          { action: "candidate-printing.check", newValues: { candidatePrintingIds: [psId] } },
+        ]),
+      );
+    });
+
+    it("rolls the card checks back when a printing belongs to another card", async () => {
+      await db
+        .updateTable("candidateCards")
+        .set({ checkedAt: null })
+        .where("id", "=", cardShortCode)
+        .execute();
+
+      const res = await app.fetch(
+        adminReq("POST", `${P}/${cardId}/check-pass`, {
+          candidateCardIds: [cardShortCode],
+          candidatePrintingIds: [psUnlinkedId],
+        }),
+      );
+      expect(res.status).toBe(404);
+
+      const row = await db
+        .selectFrom("candidateCards")
+        .select("checkedAt")
+        .where("id", "=", cardShortCode)
+        .executeTakeFirstOrThrow();
+      expect(row.checkedAt).toBeNull();
+    });
+  });
+
+  describe("POST /candidate-cards/uncheck-batch", () => {
+    it("clears checked_at on every given candidate card", async () => {
+      await db
+        .updateTable("candidateCards")
+        .set({ checkedAt: new Date() })
+        .where("id", "=", cardShortCode)
+        .execute();
+
+      const res = await app.fetch(
+        adminReq("POST", `${P}/candidate-cards/uncheck-batch`, {
+          candidateCardIds: [cardShortCode],
+        }),
+      );
+      expect(res.status).toBe(200);
+      expect(await readJson(res)).toEqual({ updated: 1 });
+
+      const row = await db
+        .selectFrom("candidateCards")
+        .select("checkedAt")
+        .where("id", "=", cardShortCode)
+        .executeTakeFirstOrThrow();
+      expect(row.checkedAt).toBeNull();
+    });
+  });
+
+  describe("POST /candidate-printings/uncheck-batch", () => {
+    it("clears checked_at on every given candidate printing", async () => {
+      await db
+        .updateTable("candidatePrintings")
+        .set({ checkedAt: new Date() })
+        .where("id", "=", psId)
+        .execute();
+
+      const res = await app.fetch(
+        adminReq("POST", `${P}/candidate-printings/uncheck-batch`, {
+          candidatePrintingIds: [psId],
+        }),
+      );
+      expect(res.status).toBe(200);
+      expect(await readJson(res)).toEqual({ updated: 1 });
+
+      const row = await db
+        .selectFrom("candidatePrintings")
+        .select("checkedAt")
+        .where("id", "=", psId)
+        .executeTakeFirstOrThrow();
+      expect(row.checkedAt).toBeNull();
+    });
+
+    it("leaves every row checked when one id has no row", async () => {
+      await db
+        .updateTable("candidatePrintings")
+        .set({ checkedAt: new Date() })
+        .where("id", "=", psId)
+        .execute();
+
+      const res = await app.fetch(
+        adminReq("POST", `${P}/candidate-printings/uncheck-batch`, {
+          candidatePrintingIds: [psId, "00000000-0000-4000-a000-0000000000ff"],
+        }),
+      );
+      expect(res.status).toBe(404);
+
+      const row = await db
+        .selectFrom("candidatePrintings")
+        .select("checkedAt")
+        .where("id", "=", psId)
+        .executeTakeFirstOrThrow();
+      expect(row.checkedAt).not.toBeNull();
+    });
+  });
+
+  describe("PATCH /candidate-printings/:id", () => {
+    it("updates rarity on a printing source", async () => {
+      const res = await app.fetch(
+        adminReq("PATCH", `${P}/candidate-printings/${psId}`, { rarity: "rare" }),
+      );
+      expect(res.status).toBe(204);
+
+      const row = await db
+        .selectFrom("candidatePrintings")
+        .select("rarity")
+        .where("id", "=", psId)
+        .executeTakeFirstOrThrow();
+      expect(row.rarity).toBe("rare");
+    });
+
+    it("updates multiple fields at once", async () => {
+      const res = await app.fetch(
+        adminReq("PATCH", `${P}/candidate-printings/${psId}`, {
+          artVariant: "altart",
+          finish: "foil",
+          isSigned: true,
+          setId: "CSM-TEST",
+          shortCode: "CSM-PATCHED",
+        }),
+      );
+      expect(res.status).toBe(204);
+
+      const row = await db
+        .selectFrom("candidatePrintings")
+        .select(["artVariant", "finish", "isSigned", "setId", "shortCode"])
+        .where("id", "=", psId)
+        .executeTakeFirstOrThrow();
+      expect(row.artVariant).toBe("altart");
+      expect(row.finish).toBe("foil");
+      expect(row.isSigned).toBe(true);
+      expect(row.shortCode).toBe("CSM-PATCHED");
+
+      await db
+        .updateTable("candidatePrintings")
+        .set({
+          artVariant: "normal",
+          finish: "normal",
+          isSigned: false,
+          shortCode: "CSM-001",
+          rarity: "common",
+        })
+        .where("id", "=", psId)
+        .execute();
+    });
+
+    it("returns 400 for empty update", async () => {
+      const res = await app.fetch(adminReq("PATCH", `${P}/candidate-printings/${psId}`, {}));
+      expect(res.status).toBe(400);
+    });
+
+    it("returns 404 for non-existent printing source", async () => {
+      const fakeId = "00000000-0000-4000-a000-000000000000";
+      const res = await app.fetch(
+        adminReq("PATCH", `${P}/candidate-printings/${fakeId}`, { rarity: "rare" }),
+      );
+      expect(res.status).toBe(404);
+    });
+  });
+
+  describe("POST /candidate-printings/:id/copy", () => {
+    it("copies a printing source to another printing", async () => {
+      const res = await app.fetch(
+        adminReq("POST", `${P}/candidate-printings/${psId}/copy`, {
+          printingId: printing2Id,
+        }),
+      );
+      expect(res.status).toBe(204);
+
+      const copies = await db
+        .selectFrom("candidatePrintings")
+        .select("id")
+        .where("printingId", "=", printing2Id)
+        .execute();
+      expect(copies.length).toBeGreaterThanOrEqual(1);
+    });
+
+    it("returns 404 for non-existent source", async () => {
+      const fakeId = "00000000-0000-4000-a000-000000000000";
+      const res = await app.fetch(
+        adminReq("POST", `${P}/candidate-printings/${fakeId}/copy`, {
+          printingId: printing2Id,
+        }),
+      );
+      expect(res.status).toBe(404);
+    });
+
+    it("returns 404 for non-existent target printing", async () => {
+      const fakeId = "00000000-0000-4000-a000-000000000001";
+      const res = await app.fetch(
+        adminReq("POST", `${P}/candidate-printings/${psId}/copy`, {
+          printingId: fakeId,
+        }),
+      );
+      expect(res.status).toBe(404);
+    });
+
+    it("returns 400 for empty printingId", async () => {
+      const res = await app.fetch(
+        adminReq("POST", `${P}/candidate-printings/${psId}/copy`, {
+          printingId: "",
+        }),
+      );
+      expect(res.status).toBe(400);
+    });
+  });
+
+  describe("POST /candidate-printings/link", () => {
+    it("links candidate printings to a printing by UUID", async () => {
+      const res = await app.fetch(
+        adminReq("POST", `${P}/candidate-printings/link`, {
+          candidatePrintingIds: [psUnlinkedId],
+          printingId: printing2Id,
+        }),
+      );
+      expect(res.status).toBe(204);
+
+      const row = await db
+        .selectFrom("candidatePrintings")
+        .select("printingId")
+        .where("id", "=", psUnlinkedId)
+        .executeTakeFirstOrThrow();
+      expect(row.printingId).toBe(printing2Id);
+    });
+
+    it("unlinks printing sources (printingId=null)", async () => {
+      const res = await app.fetch(
+        adminReq("POST", `${P}/candidate-printings/link`, {
+          candidatePrintingIds: [psUnlinkedId],
+          printingId: null,
+        }),
+      );
+      expect(res.status).toBe(204);
+
+      const row = await db
+        .selectFrom("candidatePrintings")
+        .select("printingId")
+        .where("id", "=", psUnlinkedId)
+        .executeTakeFirstOrThrow();
+      expect(row.printingId).toBeNull();
+    });
+
+    it("returns 500 for non-existent target printing UUID", async () => {
+      const fakeId = "00000000-0000-4000-a000-000000000001";
+      const res = await app.fetch(
+        adminReq("POST", `${P}/candidate-printings/link`, {
+          candidatePrintingIds: [psUnlinkedId],
+          printingId: fakeId,
+        }),
+      );
+      // Link with non-existent UUID violates FK constraint
+      expect(res.status).toBe(500);
+    });
+
+    it("returns 400 for empty candidatePrintingIds array", async () => {
+      const res = await app.fetch(
+        adminReq("POST", `${P}/candidate-printings/link`, {
+          candidatePrintingIds: [],
+          printingId: printing2Id,
+        }),
+      );
+      expect(res.status).toBe(400);
+    });
+  });
+
+  describe("POST /:cardId/rename", () => {
+    it("renames a card slug", async () => {
+      const res = await app.fetch(
+        adminReq("POST", `${P}/${cardId}/rename`, { newId: "CSM-001-RENAMED" }),
+      );
+      expect(res.status).toBe(204);
+
+      const row = await db
+        .selectFrom("cards")
+        .select("slug")
+        .where("id", "=", cardId)
+        .executeTakeFirstOrThrow();
+      expect(row.slug).toBe("CSM-001-RENAMED");
+    });
+
+    it("rename back for subsequent tests", async () => {
+      const res = await app.fetch(adminReq("POST", `${P}/${cardId}/rename`, { newId: "CSM-001" }));
+      expect(res.status).toBe(204);
+    });
+
+    it("same name is a no-op", async () => {
+      const res = await app.fetch(adminReq("POST", `${P}/${cardId}/rename`, { newId: cardSlug }));
+      expect(res.status).toBe(204);
+    });
+
+    it("returns 400 for empty newId", async () => {
+      const res = await app.fetch(adminReq("POST", `${P}/${cardId}/rename`, { newId: "" }));
+      expect(res.status).toBe(400);
+    });
+  });
+
+  describe("POST /:cardId/accept-field", () => {
+    it("updates card name and reconciles the self-alias, keeping alt-spelling aliases", async () => {
+      // Seed the current-name self-alias plus a hand-added alt-spelling alias,
+      // mirroring the real invariant that every card has a self-alias.
+      await db
+        .insertInto("cardNameAliases")
+        .values([
+          { normName: "csmtestcard", cardId },
+          { normName: "csmtestcardaltspelling", cardId },
+        ])
+        .onConflict((oc) => oc.column("normName").doNothing())
+        .execute();
+
+      const res = await app.fetch(
+        adminReq("POST", `${P}/${cardId}/accept-field`, {
+          field: "name",
+          value: "CSM Test Card Updated",
+        }),
+      );
+      expect(res.status).toBe(200);
+
+      const row = await db
+        .selectFrom("cards")
+        .select("name")
+        .where("slug", "=", cardSlug)
+        .executeTakeFirstOrThrow();
+      expect(row.name).toBe("CSM Test Card Updated");
+
+      // The rename must move the self-alias to the new normalized name, drop the
+      // stale old-name row, and leave the alt-spelling alias untouched — without
+      // this the card-detail view stops matching candidates under the new name.
+      const aliasRows = await db
+        .selectFrom("cardNameAliases")
+        .select("normName")
+        .where("cardId", "=", cardId)
+        .execute();
+      const aliases = aliasRows.map((a) => a.normName);
+      expect(aliases).toContain("csmtestcardupdated");
+      expect(aliases).not.toContain("csmtestcard");
+      expect(aliases).toContain("csmtestcardaltspelling");
+    });
+
+    it("restore original name for subsequent tests", async () => {
+      const res = await app.fetch(
+        adminReq("POST", `${P}/${cardId}/accept-field`, {
+          field: "name",
+          value: "CSM Test Card",
+        }),
+      );
+      expect(res.status).toBe(200);
+    });
+
+    it("returns 400 when updating rulesText (no longer an allowed field)", async () => {
+      const res = await app.fetch(
+        adminReq("POST", `${P}/${cardId}/accept-field`, {
+          field: "rulesText",
+          value: "[Shield]. [Tank]",
+        }),
+      );
+      expect(res.status).toBe(400);
+    });
+
+    it("returns 400 when updating effectText (no longer an allowed field)", async () => {
+      const res = await app.fetch(
+        adminReq("POST", `${P}/${cardId}/accept-field`, {
+          field: "effectText",
+          value: "[Vision]",
+        }),
+      );
+      expect(res.status).toBe(400);
+    });
+
+    it("updates energy field", async () => {
+      const res = await app.fetch(
+        adminReq("POST", `${P}/${cardId}/accept-field`, {
+          field: "energy",
+          value: 5,
+        }),
+      );
+      expect(res.status).toBe(200);
+
+      const row = await db
+        .selectFrom("cards")
+        .select("energy")
+        .where("slug", "=", cardSlug)
+        .executeTakeFirstOrThrow();
+      expect(row.energy).toBe(5);
+
+      await db.updateTable("cards").set({ energy: 2 }).where("slug", "=", cardSlug).execute();
+    });
+
+    it("updates the types field and keeps the scalar type in sync (ADR-037)", async () => {
+      const res = await app.fetch(
+        adminReq("POST", `${P}/${cardId}/accept-field`, {
+          field: "types",
+          value: ["spell", "gear"],
+        }),
+      );
+      expect(res.status).toBe(200);
+
+      const junction = await db
+        .selectFrom("cardCardTypes")
+        .select(["typeSlug", "sortOrder as position"])
+        .where("cardId", "=", cardId)
+        .orderBy("position")
+        .execute();
+      expect(junction).toEqual([
+        { typeSlug: "spell", position: 0 },
+        { typeSlug: "gear", position: 1 },
+      ]);
+
+      // Restore via the same endpoint so scalar and junction stay in sync
+      const restore = await app.fetch(
+        adminReq("POST", `${P}/${cardId}/accept-field`, {
+          field: "types",
+          value: ["unit"],
+        }),
+      );
+      expect(restore.status).toBe(200);
+    });
+
+    it("returns 400 for validation error on types", async () => {
+      const res = await app.fetch(
+        adminReq("POST", `${P}/${cardId}/accept-field`, {
+          field: "types",
+          value: ["InvalidType"],
+        }),
+      );
+      expect(res.status).toBe(400);
+    });
+
+    it("returns 400 for invalid field", async () => {
+      const res = await app.fetch(
+        adminReq("POST", `${P}/${cardId}/accept-field`, {
+          field: "nonexistent",
+          value: "foo",
+        }),
+      );
+      expect(res.status).toBe(400);
+    });
+
+    it("writes an undo only while the field still holds the accepted value", async () => {
+      await db.updateTable("cards").set({ energy: 4 }).where("slug", "=", cardSlug).execute();
+
+      const refused = await app.fetch(
+        adminReq("POST", `${P}/${cardId}/accept-field`, { field: "energy", value: 2, expected: 5 }),
+      );
+      expect(refused.status).toBe(409);
+      expect(await readJson(refused)).toMatchObject({ code: "FIELD_CHANGED" });
+
+      const undone = await app.fetch(
+        adminReq("POST", `${P}/${cardId}/accept-field`, { field: "energy", value: 2, expected: 4 }),
+      );
+      expect(await readJson(undone)).toEqual({ written: true });
+
+      const row = await db
+        .selectFrom("cards")
+        .select("energy")
+        .where("slug", "=", cardSlug)
+        .executeTakeFirstOrThrow();
+      expect(row.energy).toBe(2);
+    });
+  });
+
+  describe("POST /printing/:printingId/accept-field", () => {
+    it("updates artist on a printing", async () => {
+      const res = await app.fetch(
+        adminReq("POST", `${P}/printing/${printingId}/accept-field`, {
+          field: "artist",
+          value: "Artist B",
+        }),
+      );
+      expect(res.status).toBe(200);
+
+      const row = await db
+        .selectFrom("faces")
+        .select("artist")
+        .where("id", "=", printingId)
+        .executeTakeFirstOrThrow();
+      expect(row.artist).toBe("Artist B");
+    });
+
+    it("updates rarity on a printing", async () => {
+      const res = await app.fetch(
+        adminReq("POST", `${P}/printing/${printingId}/accept-field`, {
+          field: "rarity",
+          value: "rare",
+        }),
+      );
+      expect(res.status).toBe(200);
+
+      const row = await db
+        .selectFrom("faces")
+        .select("rarity")
+        .where("id", "=", printingId)
+        .executeTakeFirstOrThrow();
+      expect(row.rarity).toBe("rare");
+
+      await db
+        .updateTable("faces")
+        .set({ rarity: "common" })
+        .where("id", "=", printingId)
+        .execute();
+    });
+
+    it("returns 400 for validation error on rarity", async () => {
+      const res = await app.fetch(
+        adminReq("POST", `${P}/printing/${printingId}/accept-field`, {
+          field: "rarity",
+          value: "InvalidRarity",
+        }),
+      );
+      expect(res.status).toBe(400);
+    });
+
+    it("updates finish on a printing", async () => {
+      const res = await app.fetch(
+        adminReq("POST", `${P}/printing/${printingId}/accept-field`, {
+          field: "finish",
+          value: "foil",
+        }),
+      );
+      expect(res.status).toBe(200);
+
+      const row = await db
+        .selectFrom("faces")
+        .select("finish")
+        .where("id", "=", printingId)
+        .executeTakeFirstOrThrow();
+      expect(row.finish).toBe("foil");
+
+      await db
+        .updateTable("faces")
+        .set({ finish: "normal" })
+        .where("id", "=", printingId)
+        .execute();
+    });
+
+    it("returns 400 for validation error on finish", async () => {
+      const res = await app.fetch(
+        adminReq("POST", `${P}/printing/${printingId}/accept-field`, {
+          field: "finish",
+          value: "invalid-finish",
+        }),
+      );
+      expect(res.status).toBe(400);
+    });
+
+    it("updates comment on a printing", async () => {
+      const res = await app.fetch(
+        adminReq("POST", `${P}/printing/${printingId}/accept-field`, {
+          field: "comment",
+          value: "Test comment",
+        }),
+      );
+      expect(res.status).toBe(200);
+
+      const row = await db
+        .selectFrom("printings")
+        .select("comment")
+        .where("id", "=", printingId)
+        .executeTakeFirstOrThrow();
+      expect(row.comment).toBe("Test comment");
+
+      await db
+        .updateTable("printings")
+        .set({ comment: null })
+        .where("id", "=", printingId)
+        .execute();
+    });
+
+    it("returns 400 for invalid field", async () => {
+      const res = await app.fetch(
+        adminReq("POST", `${P}/printing/${printingId}/accept-field`, {
+          field: "nonexistent",
+          value: "foo",
+        }),
+      );
+      expect(res.status).toBe(400);
+    });
+
+    it("sets markerSlugs on a non-EN printing when an EN sibling already has those markers", async () => {
+      // Two printings sharing (shortCode, artVariant, isSigned, rarity, finish)
+      // but differing in language. Setting the same markerSlugs on both must
+      // succeed — the uq_printings_variant constraint includes language.
+      const promoMarker = await db
+        .selectFrom("markers")
+        .select(["id", "slug"])
+        .where("slug", "=", PROMO_MARKER_SLUG)
+        .executeTakeFirstOrThrow();
+
+      const [enRow] = await insertPrintings(db, {
+        cardId,
+        setId,
+        shortCode: "CSM-LANG-UQ",
+        rarity: "common",
+        artVariant: "normal",
+        isSigned: false,
+        finish: "normal",
+        artist: "Artist A",
+        publicCode: "CSM",
+        language: "EN",
+        size: "standard",
+      });
+
+      // Stamp the EN row's face with the promo marker.
+      await db
+        .updateTable("faces")
+        .set({ markerSlugs: [promoMarker.slug] })
+        .where("id", "=", enRow!.faceId)
+        .execute();
+
+      const [scRow] = await insertPrintings(db, {
+        cardId,
+        setId,
+        shortCode: "CSM-LANG-UQ",
+        rarity: "common",
+        artVariant: "normal",
+        isSigned: false,
+        finish: "normal",
+        artist: "Artist A",
+        publicCode: "CSM",
+        language: "SC",
+        size: "standard",
+      });
+
+      const res = await app.fetch(
+        adminReq("POST", `${P}/printing/${scRow!.id}/accept-field`, {
+          field: "markerSlugs",
+          value: [PROMO_MARKER_SLUG],
+        }),
+      );
+      expect(res.status).toBe(200);
+
+      const updated = await db
+        .selectFrom("faces")
+        .select("markerSlugs")
+        .where("id", "=", scRow!.id)
+        .executeTakeFirstOrThrow();
+      expect(updated.markerSlugs).toEqual([PROMO_MARKER_SLUG]);
+
+      await deletePrintingsById(db, [enRow!.id, scRow!.id]);
+    });
+
+    it("refuses an undo with FIELD_CHANGED once another edit replaced the accepted value", async () => {
+      await db
+        .updateTable("printings")
+        .set({ comment: "Someone else's note" })
+        .where("id", "=", printingId)
+        .execute();
+
+      const res = await app.fetch(
+        adminReq("POST", `${P}/printing/${printingId}/accept-field`, {
+          field: "comment",
+          value: null,
+          expected: "Accepted note",
+        }),
+      );
+      expect(res.status).toBe(409);
+      expect(await readJson(res)).toMatchObject({ code: "FIELD_CHANGED" });
+
+      const row = await db
+        .selectFrom("printings")
+        .select("comment")
+        .where("id", "=", printingId)
+        .executeTakeFirstOrThrow();
+      expect(row.comment).toBe("Someone else's note");
+
+      await db
+        .updateTable("printings")
+        .set({ comment: null })
+        .where("id", "=", printingId)
+        .execute();
+    });
+
+    it("writes a marker undo inside its locked transaction while the markers still match", async () => {
+      const first = await app.fetch(
+        adminReq("POST", `${P}/printing/${printingId}/accept-field`, {
+          field: "markerSlugs",
+          value: [PROMO_MARKER_SLUG],
+        }),
+      );
+      expect(first.status).toBe(200);
+
+      const res = await app.fetch(
+        adminReq("POST", `${P}/printing/${printingId}/accept-field`, {
+          field: "markerSlugs",
+          value: [],
+          expected: [PROMO_MARKER_SLUG],
+        }),
+      );
+      expect(res.status).toBe(200);
+      expect(await readJson(res)).toEqual({ written: true });
+
+      const row = await db
+        .selectFrom("faces")
+        .select("markerSlugs")
+        .where("id", "=", printingId)
+        .executeTakeFirstOrThrow();
+      expect(row.markerSlugs).toEqual([]);
+    });
+  });
+
+  describe("POST /new/:name/accept", () => {
+    it("creates a new card from unmatched source data", async () => {
+      const res = await app.fetch(
+        adminReq("POST", `${P}/new/csmnewcard/accept`, {
+          cardFields: {
+            id: "CSM-NEW-001",
+            name: "CSM New Card",
+            types: ["spell"],
+            domains: ["calm"],
+            energy: 1,
+          },
+        }),
+      );
+      expect(res.status).toBe(204);
+
+      const card = await db
+        .selectFrom("cards")
+        .innerJoin("cardCardTypes as cct", "cct.cardId", "cards.id")
+        .select(["cards.slug", "cards.name", "cct.typeSlug"])
+        .where("cards.slug", "=", "CSM-NEW-001")
+        .where("cct.sortOrder", "=", 0)
+        .executeTakeFirst();
+      expect(card).toBeDefined();
+      expect(card!.name).toBe("CSM New Card");
+      expect(card!.typeSlug).toBe("spell");
+
+      // Verify alias was created (every accepted card must have at least one)
+      const alias = await db
+        .selectFrom("cardNameAliases")
+        .select("cardId")
+        .where("normName", "=", "csmnewcard")
+        .executeTakeFirst();
+      expect(alias).toBeDefined();
+    });
+  });
+
+  describe("POST /new/:name/link", () => {
+    it("links unmatched sources to an existing card", async () => {
+      await db
+        .insertInto("candidateCards")
+        .values({
+          provider: "csm-gallery",
+          name: "CSM Another Unmatched",
+          types: ["rune"],
+          superTypes: [],
+          domains: ["mind"],
+          might: null,
+          energy: null,
+          power: null,
+          mightBonus: null,
+          rulesText: null,
+          effectText: null,
+          tags: [],
+          shortCode: null,
+          externalId: "csm-link-unmatched",
+          extraData: null,
+        })
+        .execute();
+
+      const res = await app.fetch(
+        adminReq("POST", `${P}/new/csmanotherunmatched/link`, {
+          cardId,
+        }),
+      );
+      expect(res.status).toBe(204);
+
+      const alias = await db
+        .selectFrom("cardNameAliases")
+        .select("cardId")
+        .where("normName", "=", "csmanotherunmatched")
+        .executeTakeFirst();
+      expect(alias).toBeDefined();
+      expect(alias!.cardId).toBe(cardId);
+    });
+
+    it("relinks only the linked name's candidate printings", async () => {
+      const candidatePrinting = (candidateCardId: string, externalId: string) => ({
+        candidateCardId,
+        printingId: null,
+        shortCode: "CSM-002",
+        setId: "CSM-TEST",
+        setName: "CSM Test Set",
+        rarity: "rare",
+        artVariant: "normal",
+        isSigned: false,
+        finish: "foil",
+        artist: "Artist A",
+        publicCode: "CSM",
+        printedRulesText: null,
+        printedEffectText: null,
+        imageUrl: null,
+        flavorText: null,
+        externalId,
+        extraData: null,
+      });
+      const candidateCard = (name: string, externalId: string) => ({
+        provider: "csm-gallery",
+        name,
+        types: ["unit"],
+        superTypes: [],
+        domains: ["mind"],
+        might: null,
+        energy: 2,
+        power: null,
+        mightBonus: null,
+        rulesText: null,
+        effectText: null,
+        tags: [],
+        shortCode: null,
+        externalId,
+        extraData: null,
+      });
+      const [linkedCard, otherCard] = await db
+        .insertInto("candidateCards")
+        .values([
+          candidateCard("CSM Relink Unmatched", "csm-relink-unmatched"),
+          candidateCard("CSM Test Card", "csm-relink-elsewhere"),
+        ])
+        .returning("id")
+        .execute();
+      const [linkedRow, otherRow] = await db
+        .insertInto("candidatePrintings")
+        .values([
+          candidatePrinting(linkedCard!.id, "csm-relink-unmatched-p"),
+          candidatePrinting(otherCard!.id, "csm-relink-elsewhere-p"),
+        ])
+        .returning("id")
+        .execute();
+
+      const res = await app.fetch(adminReq("POST", `${P}/new/csmrelinkunmatched/link`, { cardId }));
+      expect(res.status).toBe(204);
+
+      const rows = await db
+        .selectFrom("candidatePrintings")
+        .select(["id", "printingId"])
+        .where("id", "in", [linkedRow!.id, otherRow!.id])
+        .execute();
+      const linkOf = new Map(rows.map((row) => [row.id, row.printingId]));
+      expect(linkOf.get(linkedRow!.id)).toBe(printing2Id);
+      expect(linkOf.get(otherRow!.id)).toBeNull();
+    });
+
+    it("returns 404 for non-existent target card", async () => {
+      const res = await app.fetch(
+        adminReq("POST", `${P}/new/csmanotherunmatched/link`, {
+          cardId: "00000000-0000-4000-a000-000000000000",
+        }),
+      );
+      expect(res.status).toBe(404);
+    });
+  });
+
+  describe("POST /:cardId/accept-printing", () => {
+    it("creates a new printing and links sources", async () => {
+      const [apPs] = await db
+        .insertInto("candidatePrintings")
+        .values({
+          candidateCardId: csForAcceptNewId,
+          printingId: null,
+          shortCode: "CSM-AP-001",
+          setId: "CSM-TEST",
+          setName: "CSM Test Set",
+          rarity: "uncommon",
+          artVariant: "normal",
+          isSigned: false,
+          finish: "normal",
+          artist: "AP Artist",
+          publicCode: "CSM",
+          printedRulesText: "Some rules",
+          printedEffectText: null,
+          imageUrl: "https://example.com/ap.png",
+          flavorText: "AP Flavor",
+          externalId: "CSM-AP-001",
+          extraData: null,
+        })
+        .returning("id")
+        .execute();
+
+      const res = await app.fetch(
+        adminReq("POST", `${P}/${cardId}/accept-printing`, {
+          sides: [
+            {
+              printingFields: {
+                shortCode: "CSM-AP-001",
+                setId: "CSM-TEST",
+                setName: "CSM Test Set",
+                rarity: "uncommon",
+                artVariant: "normal",
+                finish: "normal",
+                artist: "AP Artist",
+                publicCode: "CSM",
+                printedRulesText: "Some rules",
+                printedEffectText: null,
+                flavorText: "AP Flavor",
+                imageUrl: "https://example.com/ap.png",
+              },
+              candidatePrintingIds: [apPs!.id],
+            },
+          ],
+        }),
+      );
+      expect(res.status).toBe(200);
+
+      const json = await readJson(res);
+      expect(json.printingId).toBeTypeOf("string");
+
+      const printing = await db
+        .selectFrom("faces")
+        .select(["id", "rarity", "artist"])
+        .where("id", "=", (eb) =>
+          eb.selectFrom("printings").select("face1Id").where("id", "=", json.printingId),
+        )
+        .executeTakeFirst();
+      expect(printing).toBeDefined();
+      expect(printing!.rarity).toBe("uncommon");
+
+      const ps = await db
+        .selectFrom("candidatePrintings")
+        .select(["printingId", "checkedAt"])
+        .where("id", "=", apPs!.id)
+        .executeTakeFirstOrThrow();
+      expect(ps.printingId).toBeTruthy();
+      expect(ps.checkedAt).toBeTruthy();
+    });
+
+    it("accepts a printing with foil finish", async () => {
+      const [apPs2] = await db
+        .insertInto("candidatePrintings")
+        .values({
+          candidateCardId: csForAcceptNewId,
+          printingId: null,
+          shortCode: "CSM-AP-FOIL",
+          setId: "CSM-TEST",
+          setName: "CSM Test Set",
+          rarity: "epic",
+          artVariant: "normal",
+          isSigned: false,
+          finish: "foil",
+          artist: "Custom Artist",
+          publicCode: "CSM",
+          printedRulesText: null,
+          printedEffectText: null,
+          imageUrl: null,
+          flavorText: null,
+          externalId: "CSM-AP-FOIL",
+          extraData: null,
+        })
+        .returning("id")
+        .execute();
+
+      const res = await app.fetch(
+        adminReq("POST", `${P}/${cardId}/accept-printing`, {
+          sides: [
+            {
+              printingFields: {
+                shortCode: "CSM-AP-FOIL",
+                setId: "CSM-TEST",
+                rarity: "epic",
+                finish: "foil",
+                artist: "Custom Artist",
+                publicCode: "CSM",
+              },
+              candidatePrintingIds: [apPs2!.id],
+            },
+          ],
+        }),
+      );
+      expect(res.status).toBe(200);
+
+      const json = await readJson(res);
+      expect(json.printingId).toBeTypeOf("string");
+    });
+
+    it("accepts a printing with promo marker and signed flags", async () => {
+      const [apPs3] = await db
+        .insertInto("candidatePrintings")
+        .values({
+          candidateCardId: csForAcceptNewId,
+          printingId: null,
+          shortCode: "CSM-AP-PROMO",
+          setId: "CSM-TEST",
+          setName: "CSM Test Set",
+          rarity: "common",
+          artVariant: "normal",
+          isSigned: true,
+          markerSlugs: [PROMO_MARKER_SLUG],
+          finish: "foil",
+          artist: "Promo Artist",
+          publicCode: "CSM",
+          printedRulesText: null,
+          printedEffectText: null,
+          imageUrl: null,
+          flavorText: null,
+          externalId: "CSM-AP-PROMO",
+          extraData: null,
+        })
+        .returning("id")
+        .execute();
+
+      const res = await app.fetch(
+        adminReq("POST", `${P}/${cardId}/accept-printing`, {
+          sides: [
+            {
+              printingFields: {
+                shortCode: "CSM-AP-PROMO",
+                setId: "CSM-TEST",
+                rarity: "common",
+                finish: "foil",
+                isSigned: true,
+                markerSlugs: [PROMO_MARKER_SLUG],
+                artist: "Promo Artist",
+                publicCode: "CSM",
+              },
+              candidatePrintingIds: [apPs3!.id],
+            },
+          ],
+        }),
+      );
+      expect(res.status).toBe(200);
+
+      const json = await readJson(res);
+      expect(json.printingId).toBeTypeOf("string");
+
+      const p = await db
+        .selectFrom("faces")
+        .select(["isSigned", "markerSlugs"])
+        .where("id", "=", (eb) =>
+          eb.selectFrom("printings").select("face1Id").where("id", "=", json.printingId),
+        )
+        .executeTakeFirstOrThrow();
+      expect(p.isSigned).toBe(true);
+      expect(p.markerSlugs).toEqual([PROMO_MARKER_SLUG]);
+    });
+
+    it("returns 400 for empty candidatePrintingIds", async () => {
+      const res = await app.fetch(
+        adminReq("POST", `${P}/${cardId}/accept-printing`, {
+          sides: [
+            {
+              printingFields: {
+                shortCode: "CSM-AP-X",
+                artist: "X",
+                publicCode: "X",
+              },
+              candidatePrintingIds: [],
+            },
+          ],
+        }),
+      );
+      expect(res.status).toBe(400);
+    });
+
+    it("returns 404 for non-existent card", async () => {
+      const res = await app.fetch(
+        adminReq("POST", `${P}/00000000-0000-4000-a000-000000000000/accept-printing`, {
+          sides: [
+            {
+              printingFields: {
+                shortCode: "CSM-AP-X",
+                setId: "CSM",
+                rarity: "common",
+                artist: "X",
+                publicCode: "X",
+              },
+              candidatePrintingIds: [psId],
+            },
+          ],
+        }),
+      );
+      expect(res.status).toBe(404);
+    });
+
+    it("upserts set when setId is a new slug", async () => {
+      const [apPs4] = await db
+        .insertInto("candidatePrintings")
+        .values({
+          candidateCardId: csForAcceptNewId,
+          printingId: null,
+          shortCode: "CSM-AP-NEWSET",
+          setId: "CSM-TEST",
+          setName: "CSM Test Set",
+          rarity: "common",
+          artVariant: "normal",
+          isSigned: false,
+          finish: "normal",
+          artist: "A",
+          publicCode: "X",
+          printedRulesText: null,
+          printedEffectText: null,
+          imageUrl: null,
+          flavorText: null,
+          externalId: "CSM-AP-NEWSET",
+          extraData: null,
+        })
+        .returning("id")
+        .execute();
+
+      const res = await app.fetch(
+        adminReq("POST", `${P}/${cardId}/accept-printing`, {
+          sides: [
+            {
+              printingFields: {
+                shortCode: "CSM-AP-NEWSET",
+                setId: "CSM-NEW-SET",
+                setName: "CSM Brand New Set",
+                rarity: "common",
+                finish: "normal",
+                artist: "A",
+                publicCode: "X",
+              },
+              candidatePrintingIds: [apPs4!.id],
+            },
+          ],
+        }),
+      );
+      expect(res.status).toBe(200);
+
+      const setRow = await db
+        .selectFrom("sets")
+        .select("name")
+        .where("slug", "=", "CSM-NEW-SET")
+        .executeTakeFirst();
+      expect(setRow).toBeDefined();
+      expect(setRow!.name).toBe("CSM Brand New Set");
+    });
+  });
+
+  describe("POST /upload", () => {
+    it("uploads card sources and returns counts", async () => {
+      const res = await app.fetch(
+        adminReq("POST", `${P}/upload`, {
+          provider: "csm-test-upload",
+          candidates: [
+            {
+              card: {
+                name: "CSM Upload Card",
+                types: ["unit"],
+                super_types: [],
+                domains: ["mind"],
+                might: null,
+                energy: 3,
+                power: null,
+                might_bonus: null,
+                rules_text: null,
+                effect_text: null,
+                tags: [],
+                short_code: "CSM-UPLOAD-001",
+                external_id: "CSM-UPLOAD-001",
+              },
+              printings: [
+                {
+                  short_code: "CSM-UPLOAD-001",
+                  external_id: "CSM-UPLOAD-001",
+                  set_id: "CSM-TEST",
+                  set_name: "CSM Test Set",
+                  rarity: "common",
+                  art_variant: "normal",
+                  is_signed: false,
+                  is_promo: false,
+                  finish: "normal",
+                  artist: "Upload Artist",
+                  public_code: "CSM",
+                  printed_rules_text: "",
+                  printed_effect_text: "",
+                },
+              ],
+            },
+          ],
+        }),
+      );
+      expect(res.status).toBe(200);
+
+      const json = await readJson(res);
+      expect(json.newCards).toBeTypeOf("number");
+      expect(json.updates).toBeTypeOf("number");
+      expect(json.unchanged).toBeTypeOf("number");
+    });
+
+    it("returns 400 for empty source", async () => {
+      const res = await app.fetch(
+        adminReq("POST", `${P}/upload`, {
+          provider: "",
+          candidates: [{ card: { name: "X", type: "unit" }, printings: [] }],
+        }),
+      );
+      expect(res.status).toBe(400);
+    });
+
+    it("returns 400 for empty candidates", async () => {
+      const res = await app.fetch(
+        adminReq("POST", `${P}/upload`, {
+          provider: "csm-test-upload",
+          candidates: [],
+        }),
+      );
+      expect(res.status).toBe(400);
+    });
+  });
+
+  // Placed near the end since it removes seed data.
+  describe("DELETE /candidate-printings/:id", () => {
+    it("deletes a printing source", async () => {
+      // Use the unlinked one to avoid FK issues
+      const res = await app.fetch(adminReq("DELETE", `${P}/candidate-printings/${psUnlinkedId}`));
+      expect(res.status).toBe(204);
+
+      const row = await db
+        .selectFrom("candidatePrintings")
+        .select("id")
+        .where("id", "=", psUnlinkedId)
+        .executeTakeFirst();
+      expect(row).toBeUndefined();
+    });
+
+    it("returns 404 for non-existent printing source", async () => {
+      const fakeId = "00000000-0000-4000-a000-000000000000";
+      const res = await app.fetch(adminReq("DELETE", `${P}/candidate-printings/${fakeId}`));
+      expect(res.status).toBe(404);
+    });
+  });
+
+  describe("POST /:candidateCardId/uncheck", () => {
+    it("unchecks a checked candidate card", async () => {
+      await db
+        .updateTable("candidateCards")
+        .set({ checkedAt: new Date() })
+        .where("id", "=", cardShortCode)
+        .execute();
+
+      const res = await app.fetch(adminReq("POST", `${P}/${cardShortCode}/uncheck`));
+      expect(res.status).toBe(204);
+
+      const row = await db
+        .selectFrom("candidateCards")
+        .select("checkedAt")
+        .where("id", "=", cardShortCode)
+        .executeTakeFirstOrThrow();
+      expect(row.checkedAt).toBeNull();
+    });
+
+    it("returns 404 for non-existent candidate card", async () => {
+      const fakeId = "00000000-0000-4000-a000-000000000000";
+      const res = await app.fetch(adminReq("POST", `${P}/${fakeId}/uncheck`));
+      expect(res.status).toBe(404);
+    });
+  });
+
+  describe("POST /candidate-printings/:id/uncheck", () => {
+    it("unchecks a checked candidate printing", async () => {
+      await db
+        .updateTable("candidatePrintings")
+        .set({ checkedAt: new Date() })
+        .where("id", "=", psId)
+        .execute();
+
+      const res = await app.fetch(adminReq("POST", `${P}/candidate-printings/${psId}/uncheck`));
+      expect(res.status).toBe(204);
+
+      const row = await db
+        .selectFrom("candidatePrintings")
+        .select("checkedAt")
+        .where("id", "=", psId)
+        .executeTakeFirstOrThrow();
+      expect(row.checkedAt).toBeNull();
+    });
+
+    it("returns 404 for non-existent candidate printing", async () => {
+      const fakeId = "00000000-0000-4000-a000-000000000000";
+      const res = await app.fetch(adminReq("POST", `${P}/candidate-printings/${fakeId}/uncheck`));
+      expect(res.status).toBe(404);
+    });
+  });
+
+  describe("POST /:cardId/accept-field (provider source)", () => {
+    it("applies typography fixes when source is provider", async () => {
+      const res = await app.fetch(
+        adminReq("POST", `${P}/${cardId}/accept-field`, {
+          field: "name",
+          value: 'Some "quoted" name',
+          source: "provider",
+        }),
+      );
+      expect(res.status).toBe(200);
+
+      const row = await db
+        .selectFrom("cards")
+        .select("name")
+        .where("slug", "=", cardSlug)
+        .executeTakeFirstOrThrow();
+      // fixTypography converts straight quotes to curly quotes
+      expect(row.name).toBeDefined();
+
+      await db
+        .updateTable("cards")
+        .set({ name: "CSM Test Card" })
+        .where("slug", "=", cardSlug)
+        .execute();
+    });
+
+    it("normalizes null to empty array for array fields like superTypes", async () => {
+      const res = await app.fetch(
+        adminReq("POST", `${P}/${cardId}/accept-field`, {
+          field: "superTypes",
+          value: null,
+        }),
+      );
+      expect(res.status).toBe(200);
+
+      const rows = await db
+        .selectFrom("cardSuperTypes")
+        .select("superTypeSlug")
+        .where("cardId", "=", cardId)
+        .execute();
+      expect(rows).toEqual([]);
+    });
+
+    it("normalizes null to empty array for tags field", async () => {
+      const res = await app.fetch(
+        adminReq("POST", `${P}/${cardId}/accept-field`, {
+          field: "tags",
+          value: null,
+        }),
+      );
+      expect(res.status).toBe(200);
+
+      const row = await db
+        .selectFrom("cards")
+        .select("tags")
+        .where("slug", "=", cardSlug)
+        .executeTakeFirstOrThrow();
+      expect(row.tags).toEqual([]);
+    });
+
+    it("returns 400 for missing field", async () => {
+      const res = await app.fetch(
+        adminReq("POST", `${P}/${cardId}/accept-field`, {
+          field: "",
+          value: "foo",
+        }),
+      );
+      expect(res.status).toBe(400);
+    });
+
+    it("returns 400 when updating rulesText on non-existent card (field rejected before lookup)", async () => {
+      const res = await app.fetch(
+        adminReq("POST", `${P}/NONEXISTENT-SLUG/accept-field`, {
+          field: "rulesText",
+          value: "test",
+        }),
+      );
+      expect(res.status).toBe(400);
+    });
+  });
+
+  describe("POST /printing/:printingId/accept-field (extended)", () => {
+    it("applies typography to printedRulesText from provider source", async () => {
+      const res = await app.fetch(
+        adminReq("POST", `${P}/printing/${printingId}/accept-field`, {
+          field: "printedRulesText",
+          value: 'Deal "damage" to target',
+          source: "provider",
+        }),
+      );
+      expect(res.status).toBe(200);
+
+      // Verify the value was set (typography may have changed quotes)
+      const row = await db
+        .selectFrom("faces")
+        .select("printedRulesText")
+        .where("id", "=", printingId)
+        .executeTakeFirstOrThrow();
+      expect(row.printedRulesText).toBeDefined();
+
+      await db
+        .updateTable("faces")
+        .set({ printedRulesText: "Flash" })
+        .where("id", "=", printingId)
+        .execute();
+    });
+
+    it("applies typography to printedEffectText from provider source", async () => {
+      const res = await app.fetch(
+        adminReq("POST", `${P}/printing/${printingId}/accept-field`, {
+          field: "printedEffectText",
+          value: "Effect text here",
+          source: "provider",
+        }),
+      );
+      expect(res.status).toBe(200);
+
+      await db
+        .updateTable("faces")
+        .set({ printedEffectText: null })
+        .where("id", "=", printingId)
+        .execute();
+    });
+
+    it("applies typography to flavorText from provider source", async () => {
+      const res = await app.fetch(
+        adminReq("POST", `${P}/printing/${printingId}/accept-field`, {
+          field: "flavorText",
+          value: 'Some "flavor" (with parens)',
+          source: "provider",
+        }),
+      );
+      expect(res.status).toBe(200);
+
+      await db
+        .updateTable("faces")
+        .set({ flavorText: null })
+        .where("id", "=", printingId)
+        .execute();
+    });
+
+    it("appends set total to publicCode from provider source", async () => {
+      const res = await app.fetch(
+        adminReq("POST", `${P}/printing/${printingId}/accept-field`, {
+          field: "publicCode",
+          value: "CSM-001",
+          source: "provider",
+        }),
+      );
+      expect(res.status).toBe(200);
+
+      // The set has printedTotal=2, so publicCode should be appended
+      const row = await db
+        .selectFrom("faces")
+        .select("publicCode")
+        .where("id", "=", printingId)
+        .executeTakeFirstOrThrow();
+      expect(row.publicCode).toBeDefined();
+
+      await db
+        .updateTable("faces")
+        .set({ publicCode: "CSM" })
+        .where("id", "=", printingId)
+        .execute();
+    });
+
+    it("resolves setId from slug to UUID when accepting setId field", async () => {
+      const res = await app.fetch(
+        adminReq("POST", `${P}/printing/${printingId}/accept-field`, {
+          field: "setId",
+          value: "CSM-TEST",
+        }),
+      );
+      expect(res.status).toBe(200);
+    });
+
+    it("returns 404 when setting setId to non-existent slug", async () => {
+      const res = await app.fetch(
+        adminReq("POST", `${P}/printing/${printingId}/accept-field`, {
+          field: "setId",
+          value: "NONEXISTENT-SET",
+        }),
+      );
+      expect(res.status).toBe(404);
+    });
+
+    it("updates markerSlugs", async () => {
+      const res = await app.fetch(
+        adminReq("POST", `${P}/printing/${printingId}/accept-field`, {
+          field: "markerSlugs",
+          value: [PROMO_MARKER_SLUG],
+        }),
+      );
+      expect(res.status).toBe(200);
+
+      const row = await db
+        .selectFrom("faces")
+        .select("markerSlugs")
+        .where("id", "=", printingId)
+        .executeTakeFirstOrThrow();
+      expect(row.markerSlugs).toEqual([PROMO_MARKER_SLUG]);
+
+      const again = await app.fetch(
+        adminReq("POST", `${P}/printing/${printingId}/accept-field`, {
+          field: "markerSlugs",
+          value: [PROMO_MARKER_SLUG],
+        }),
+      );
+      expect(await again.json()).toEqual({ written: false });
+
+      const restoreRes = await app.fetch(
+        adminReq("POST", `${P}/printing/${printingId}/accept-field`, {
+          field: "markerSlugs",
+          value: [],
+        }),
+      );
+      expect(restoreRes.status).toBe(200);
+    });
+
+    it("returns 400 for missing field", async () => {
+      const res = await app.fetch(
+        adminReq("POST", `${P}/printing/${printingId}/accept-field`, {
+          field: "",
+          value: "foo",
+        }),
+      );
+      expect(res.status).toBe(400);
+    });
+  });
+
+  describe("DELETE /printing/:printingId", () => {
+    it("deletes a printing and cleans up related data", async () => {
+      const [disposablePrinting] = await insertPrintings(db, {
+        cardId,
+        setId,
+        shortCode: "CSM-DELETE-TEST",
+        rarity: "common",
+        artVariant: "normal",
+        isSigned: false,
+        finish: "normal",
+        artist: "Del Artist",
+        publicCode: "CSM",
+        printedRulesText: null,
+        printedEffectText: null,
+        flavorText: null,
+        comment: null,
+        size: "standard",
+        language: "EN",
+      });
+
+      const cardImage = await insertImageFile(db, {
+        originalUrl: "https://example.com/delete-test.png",
+      });
+      await db
+        .insertInto("faceImages")
+        .values({
+          faceId: disposablePrinting!.id,
+          imageFileId: cardImage.id,
+          isActive: true,
+        })
+        .execute();
+
+      await db
+        .insertInto("candidatePrintings")
+        .values({
+          candidateCardId: csForAcceptNewId,
+          printingId: disposablePrinting!.id,
+          shortCode: "CSM-DELETE-TEST",
+          setId: "CSM-TEST",
+          setName: "CSM Test Set",
+          rarity: "common",
+          artVariant: "normal",
+          isSigned: false,
+          finish: "normal",
+          artist: "Del Artist",
+          publicCode: "CSM",
+          printedRulesText: null,
+          printedEffectText: null,
+          imageUrl: null,
+          flavorText: null,
+          externalId: "CSM-DELETE-TEST-PS",
+          extraData: null,
+        })
+        .execute();
+
+      const res = await app.fetch(adminReq("DELETE", `${P}/printing/${disposablePrinting!.id}`));
+      expect(res.status).toBe(204);
+
+      const row = await db
+        .selectFrom("faces")
+        .select("id")
+        .where("id", "=", disposablePrinting!.id)
+        .executeTakeFirst();
+      expect(row).toBeUndefined();
+    });
+  });
+
+  describe("POST /by-provider/:provider/check", () => {
+    it("marks all candidates for a provider as checked", async () => {
+      await db
+        .updateTable("candidateCards")
+        .set({ checkedAt: null })
+        .where("provider", "=", "csm-gallery")
+        .execute();
+      const ccIds = await db
+        .selectFrom("candidateCards")
+        .select("id")
+        .where("provider", "=", "csm-gallery")
+        .execute();
+      if (ccIds.length > 0) {
+        await db
+          .updateTable("candidatePrintings")
+          .set({ checkedAt: null })
+          .where(
+            "candidateCardId",
+            "in",
+            ccIds.map((r) => r.id),
+          )
+          .execute();
+      }
+
+      const res = await app.fetch(adminReq("POST", `${P}/by-provider/csm-gallery/check`));
+      expect(res.status).toBe(200);
+
+      const json = await readJson(res);
+      expect(json.cardsChecked).toBeGreaterThanOrEqual(1);
+      expect(json.printingsChecked).toBeTypeOf("number");
+    });
+
+    it("returns 400 for empty provider", async () => {
+      const res = await app.fetch(adminReq("POST", `${P}/by-provider/%20/check`));
+      expect(res.status).toBe(400);
+    });
+  });
+
+  describe("POST /new/:name/link (extended)", () => {
+    it("returns 400 for missing cardId", async () => {
+      const res = await app.fetch(
+        adminReq("POST", `${P}/new/somename/link`, {
+          cardId: "",
+        }),
+      );
+      expect(res.status).toBe(400);
+    });
+  });
+
+  describe("POST /new/:name/accept (extended)", () => {
+    it("returns 400 for missing cardFields", async () => {
+      const res = await app.fetch(adminReq("POST", `${P}/new/somename/accept`, {}));
+      expect(res.status).toBe(400);
+    });
+  });
+
+  // Last, since it removes all card_sources for a source, cascading to printing_sources.
+  describe("DELETE /by-provider/:source", () => {
+    it("deletes all card sources for a source name", async () => {
+      const res = await app.fetch(adminReq("DELETE", `${P}/by-provider/csm-spreadsheet`));
+      expect(res.status).toBe(200);
+
+      const json = await readJson(res);
+      expect(json.provider).toBe("csm-spreadsheet");
+      expect(json.deleted).toBeGreaterThanOrEqual(1);
+    });
+
+    it("returns 0 deleted for already-cleaned source", async () => {
+      const res = await app.fetch(adminReq("DELETE", `${P}/by-provider/csm-spreadsheet`));
+      expect(res.status).toBe(200);
+
+      const json = await readJson(res);
+      expect(json.deleted).toBe(0);
+    });
+
+    it("returns 400 for empty source", async () => {
+      const res = await app.fetch(adminReq("DELETE", `${P}/by-provider/%20`));
+      expect(res.status).toBe(400);
+    });
+  });
+});

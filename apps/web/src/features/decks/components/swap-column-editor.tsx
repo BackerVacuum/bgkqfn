@@ -1,0 +1,163 @@
+// 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+import { clamp } from "@openrift/shared/math";
+
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupInput,
+  InputGroupText,
+} from "@/components/ui/input-group";
+import { SectionHeading } from "@/components/ui/section-heading";
+import type { HoverHandler } from "@/features/cards/lib/card-row-interactions";
+import { CardChip, CardPicker } from "@/features/decks/components/deck-card-picker";
+import type { PlanSwapDraft, SwapDirection } from "@/features/decks/lib/deck-plan";
+import { useNumericDraft } from "@/hooks/use-numeric-draft";
+import { m } from "@/paraglide/messages.js";
+
+interface SwapCandidate {
+  cardId: string;
+  cardName: string;
+  quantity?: number;
+}
+
+const DEFAULT_MAX_QUANTITY = 99;
+
+function SwapQuantityField({
+  value,
+  max,
+  available,
+  onChange,
+}: {
+  value: number;
+  max: number;
+  available?: number;
+  onChange: (raw: string) => void;
+}) {
+  const { inputProps } = useNumericDraft({ display: String(value), onCommit: onChange });
+  return (
+    <InputGroup className="w-14 shrink-0">
+      <InputGroupInput
+        type="number"
+        min={1}
+        max={max}
+        className="no-spinner min-w-0 px-1 text-right tabular-nums"
+        aria-label={m.decks_editor_quantity()}
+        {...inputProps}
+      />
+      {available === undefined ? null : (
+        <InputGroupAddon align="inline-end" className="pl-0">
+          <InputGroupText className="tabular-nums">/{available}</InputGroupText>
+        </InputGroupAddon>
+      )}
+    </InputGroup>
+  );
+}
+
+interface SwapColumnsProps {
+  swaps: readonly PlanSwapDraft[];
+  maindeckCandidates: SwapCandidate[];
+  sideboardCandidates: SwapCandidate[];
+  onAdd: (direction: SwapDirection, cardId: string) => void;
+  /** Both index args are positions in `swaps`, not in a filtered column. */
+  onSetQuantity: (swapIndex: number, quantity: number) => void;
+  onRemove: (swapIndex: number) => void;
+  onHoverCard?: HoverHandler;
+  /** Omit to leave a typed value above the cap uncorrected. */
+  maxQuantityFor?: (cardId: string, direction: SwapDirection) => number;
+}
+
+function SwapColumn({
+  direction,
+  swaps,
+  candidates,
+  onAdd,
+  onSetQuantity,
+  onRemove,
+  onHoverCard,
+  maxQuantityFor,
+}: Omit<SwapColumnsProps, "maindeckCandidates" | "sideboardCandidates"> & {
+  direction: SwapDirection;
+  candidates: SwapCandidate[];
+}) {
+  const columnSwaps = swaps
+    .map((swap, swapIndex) => ({ swap, swapIndex }))
+    .filter((entry) => entry.swap.direction === direction);
+  const used = new Set(columnSwaps.map((entry) => entry.swap.cardId));
+  const open = candidates.filter((candidate) => !used.has(candidate.cardId));
+  return (
+    <div className="flex-1 space-y-2">
+      <SectionHeading
+        size="sm"
+        className={direction === "out" ? "text-destructive" : "text-success"}
+      >
+        {direction === "out" ? m.decks_editor_swap_out() : m.decks_editor_swap_in()}
+      </SectionHeading>
+      {columnSwaps.map(({ swap, swapIndex }) => {
+        const limit = maxQuantityFor?.(swap.cardId, direction);
+        // Reads the unfiltered `candidates`, not `open` — a swapped card is gone from the picker list but still needs its count here.
+        const available = candidates.find(
+          (candidate) => candidate.cardId === swap.cardId,
+        )?.quantity;
+        return (
+          <div key={`${swap.cardId}-${swap.direction}`} className="flex items-center gap-1.5">
+            <SwapQuantityField
+              value={swap.quantity}
+              max={limit ?? DEFAULT_MAX_QUANTITY}
+              available={available}
+              onChange={(raw) =>
+                onSetQuantity(
+                  swapIndex,
+                  clamp(Number(raw) || 1, 1, limit ?? Number.POSITIVE_INFINITY),
+                )
+              }
+            />
+            <div className="min-w-0 flex-1">
+              <CardChip
+                cardId={swap.cardId}
+                variant="field"
+                onRemove={() => onRemove(swapIndex)}
+                onHoverCard={onHoverCard}
+              />
+            </div>
+          </div>
+        );
+      })}
+      <CardPicker
+        candidates={open}
+        onSelect={(cardId) => onAdd(direction, cardId)}
+        placeholder={
+          direction === "out"
+            ? m.decks_editor_swap_out_placeholder()
+            : m.decks_editor_swap_in_placeholder()
+        }
+      />
+    </div>
+  );
+}
+
+/** Shared by the deck plan's matchup editor and the Test tab's sideboard experiment; both drive the same `PlanSwapDraft[]` shape. */
+export function SwapColumns({
+  swaps,
+  maindeckCandidates,
+  sideboardCandidates,
+  onAdd,
+  onSetQuantity,
+  onRemove,
+  onHoverCard,
+  maxQuantityFor,
+}: SwapColumnsProps) {
+  const shared = {
+    swaps,
+    onAdd,
+    onSetQuantity,
+    onRemove,
+    ...(onHoverCard && { onHoverCard }),
+    ...(maxQuantityFor && { maxQuantityFor }),
+  };
+  return (
+    <div className="flex flex-col gap-4 sm:flex-row">
+      <SwapColumn direction="out" candidates={maindeckCandidates} {...shared} />
+      <SwapColumn direction="in" candidates={sideboardCandidates} {...shared} />
+    </div>
+  );
+}

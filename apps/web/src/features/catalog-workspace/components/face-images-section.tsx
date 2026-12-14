@@ -1,0 +1,901 @@
+// 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+import type { DeskImage, DeskPrintingRow } from "@openrift/shared/contracts/admin/printing-desk";
+import { formatDay } from "@openrift/shared/format-date";
+import type {
+  AdminCardDetailResponse,
+  AdminPrintingImageResponse,
+  AdminPrintingResponse,
+  ProviderSettingResponse,
+} from "@openrift/shared/types/api/admin";
+import {
+  ArrowLeftRightIcon,
+  DownloadIcon,
+  EllipsisVerticalIcon,
+  ImagePlusIcon,
+  UploadIcon,
+  XIcon,
+} from "lucide-react";
+import type { ReactNode } from "react";
+import { useState } from "react";
+
+import { ConfirmActionButton } from "@/components/confirm-action-dialog";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Dropzone } from "@/components/ui/dropzone";
+import { Input } from "@/components/ui/input";
+import { Pressable } from "@/components/ui/pressable";
+import { SectionHeading } from "@/components/ui/section-heading";
+import { Spinner } from "@/components/ui/spinner";
+import { TextLink } from "@/components/ui/text-link";
+import { findDerivedArtPrinting } from "@/features/admin/components/card-detail-shared";
+import { ImageEditMenuItems } from "@/features/admin/components/image-edit-menu-items";
+import { PrintingImageBox } from "@/features/admin/components/printing-image-box";
+import { PrintingImageSwitcher } from "@/features/admin/components/printing-image-switcher";
+import { RehostStatusBadge } from "@/features/admin/components/rehost-status-badge";
+import { StraightenImageDialog } from "@/features/admin/components/straighten-image-dialog";
+import { useAdminAccess } from "@/features/admin/hooks/use-admin";
+import {
+  activatePrintingImageFn,
+  unkeepPrintingImageFn,
+  useSetCandidatePrintingImage,
+  useActivatePrintingImage,
+  useDeletePrintingImage,
+  useKeepPrintingImage,
+  useImageEditPending,
+  useRehostPrintingImage,
+  useRotatePrintingImage,
+  useSetPrintingImageNeedsLevels,
+  useSetPrintingImageNeedsTrim,
+} from "@/features/admin/hooks/use-admin-image-mutations";
+import { useSetDeskImageFace } from "@/features/admin/hooks/use-printing-desk";
+import { IMAGE_FILE_SCOPE } from "@/features/admin/lib/admin-query-keys";
+import { hasAdminSection } from "@/features/admin/lib/admin-sections";
+import { buildAttentionSubmissions } from "@/features/admin/lib/attention-items";
+import { deskImageSrc } from "@/features/admin/lib/printing-desk-image";
+import { printingImageDisplayUrl } from "@/features/admin/lib/printing-image-display-url";
+import { siblingImagesOf } from "@/features/admin/lib/sibling-images";
+import { DeskImageControls } from "@/features/catalog-workspace/components/desk-image-controls";
+import { ContributionBlock } from "@/features/catalog-workspace/components/pass/pass-parts";
+import { useSubmissionDecisions } from "@/features/catalog-workspace/components/pass/submission-decisions";
+import { RecordSection } from "@/features/catalog-workspace/components/record/record-pane";
+import { ZoomableImage } from "@/features/catalog-workspace/components/record/zoomable-image";
+import { sourceImageUndo } from "@/features/catalog-workspace/hooks/source-image-undo";
+import { useDismissSuggestion } from "@/features/catalog-workspace/hooks/use-dismiss-suggestion";
+import { useFaceSuggestionWrites } from "@/features/catalog-workspace/hooks/use-face-record-actions";
+import { usePrintingImageUpload } from "@/features/catalog-workspace/hooks/use-printing-creation";
+import { useWorkspaceUndo } from "@/features/catalog-workspace/hooks/use-workspace-undo";
+import { useQueueWorkspaceWrite } from "@/features/catalog-workspace/hooks/workspace-writes";
+import { imageOrigin, passContributor } from "@/features/catalog-workspace/lib/card-pass";
+import type { SourceImageCandidate } from "@/features/catalog-workspace/lib/face-suggestion-rows";
+import { cardRecordScope } from "@/features/catalog-workspace/lib/record-scopes";
+import { undoScope } from "@/features/catalog-workspace/lib/workspace-undo";
+import { useCostKeywords } from "@/hooks/use-keyword-styles";
+import { errorText } from "@/lib/error-text";
+import { runReportedMutation } from "@/lib/run-reported-mutation";
+import { imageQuadOf } from "@/lib/straighten-quad";
+import { cn } from "@/lib/utils";
+import { withWriteSignal } from "@/lib/write-signal";
+
+type Rotation = 0 | 90 | 180 | 270;
+type Scope = readonly (readonly unknown[])[];
+
+function sideOf(printing: AdminPrintingResponse): "front" | "back" {
+  return printing.side === 2 ? "back" : "front";
+}
+
+export function FaceImagesSection({
+  cardSlug,
+  face,
+  detail,
+  images,
+  printings,
+  providerSettings,
+  isAdmin,
+  landscape,
+  sourceImages,
+  title = "Images",
+}: {
+  cardSlug: string;
+  face: AdminPrintingResponse;
+  detail: AdminCardDetailResponse;
+  images: readonly AdminPrintingImageResponse[];
+  sourceImages: readonly SourceImageCandidate[];
+  printings: readonly AdminPrintingResponse[];
+  providerSettings: ProviderSettingResponse[];
+  isAdmin: boolean;
+  landscape: boolean;
+  title?: string;
+}) {
+  const queueWrite = useQueueWorkspaceWrite();
+  const scope: Scope = IMAGE_FILE_SCOPE;
+  const imageUpload = usePrintingImageUpload();
+  const [uploading, setUploading] = useState(0);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [url, setUrl] = useState("");
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const costKeywords = useCostKeywords();
+  const submissions = buildAttentionSubmissions(detail, costKeywords);
+  const decisions = useSubmissionDecisions({ cardSlug, detail, submissions, isAdmin });
+  const writes = useFaceSuggestionWrites({
+    cardSlug,
+    record: face.expectedPrintingId,
+    face,
+    contributorName: (candidateCardId) =>
+      passContributor(detail, submissions, candidateCardId).name,
+  });
+  const dismissValue = useDismissSuggestion(cardRecordScope(cardSlug), face.expectedPrintingId);
+
+  const side = sideOf(face);
+  const printingIds = new Set(printings.map((printing) => printing.id));
+  const inactive = images.filter((image) => !image.isActive);
+  const actives = images.filter((image) => image.isActive);
+  const active = actives.at(0);
+  const hasActive = active !== undefined;
+  const listed = sourceImages.filter((image) => !image.isContributor);
+  const contributed = sourceImages.filter((image) => image.isContributor);
+  const pickedStored = inactive.find((image) => selectedKey === `stored:${image.id}`);
+  const selectedSource = listed.find((image) => selectedKey === `source:${image.candidate.id}`);
+  const selectedStored =
+    pickedStored ??
+    (selectedSource === undefined ? inactive.find((image) => !image.isReviewed) : undefined);
+  const selectedStoredKey = selectedStored === undefined ? null : `stored:${selectedStored.id}`;
+  const derived = findDerivedArtPrinting(face, detail.printings, detail.printingImages);
+
+  async function addUrl() {
+    const input = {
+      printingId: face.id,
+      image: { kind: "url" as const, url: url.trim() },
+      face: side,
+      mode: hasActive ? ("additional" as const) : ("main" as const),
+    };
+    setUploadError(null);
+    let added = false;
+    await queueWrite(async (signal) => {
+      added = await runReportedMutation(
+        () => imageUpload.upload(signal, input),
+        (error) => setUploadError(errorText(error, "Could not add the image.")),
+      );
+    });
+    if (added) {
+      setUrl("");
+      setAdding(false);
+    }
+  }
+
+  async function handleFiles(files: File[]) {
+    setUploadError(null);
+    for (const [index, file] of files.entries()) {
+      setUploading((count) => count + 1);
+      await queueWrite(
+        (signal) =>
+          runReportedMutation(
+            () =>
+              imageUpload.upload(signal, {
+                printingId: face.id,
+                image: { kind: "file", file },
+                face: side,
+                mode: !hasActive && index === 0 ? "main" : "additional",
+              }),
+            (error) => setUploadError(errorText(error, `Could not upload ${file.name}.`)),
+          ),
+        { limit: "upload" },
+      );
+      setUploading((count) => count - 1);
+    }
+  }
+
+  return (
+    <RecordSection
+      title={title}
+      actions={
+        isAdmin &&
+        !adding && (
+          <Button variant="outline" size="sm" onClick={() => setAdding(true)}>
+            <ImagePlusIcon />
+            Add image
+          </Button>
+        )
+      }
+    >
+      <div className="@container flex flex-col gap-4">
+        <div className="space-y-3 empty:hidden">
+          {inactive.length > 0 && (
+            <CandidateGroup title="Stored">
+              {inactive.map((image) => (
+                <CandidateRow
+                  key={image.id}
+                  url={printingImageDisplayUrl(image)}
+                  title={imageOrigin(detail, image)}
+                  detail={`Added ${formatDay(image.addedAt)}`}
+                  status={image.isReviewed ? "Extra" : "Waiting for review"}
+                  tone={image.isReviewed ? "secondary" : "warning"}
+                  selected={selectedStoredKey === `stored:${image.id}`}
+                  landscape={landscape}
+                  onSelect={() => setSelectedKey(`stored:${image.id}`)}
+                />
+              ))}
+            </CandidateGroup>
+          )}
+          {listed.length > 0 && (
+            <CandidateGroup title="Listed by sources">
+              {listed.map((image) => (
+                <CandidateRow
+                  key={image.candidate.id}
+                  url={image.url}
+                  title={`From ${image.provider}`}
+                  detail={hostOf(image.url)}
+                  status="Not stored"
+                  tone="neutral"
+                  dashed
+                  selected={selectedKey === `source:${image.candidate.id}`}
+                  landscape={landscape}
+                  onSelect={() => setSelectedKey(`source:${image.candidate.id}`)}
+                />
+              ))}
+            </CandidateGroup>
+          )}
+          {contributed.map((image) => (
+            <ContributionBlock
+              key={image.candidate.id}
+              {...passContributor(detail, submissions, image.candidate.candidateCardId)}
+              value={
+                <PrintingImageBox
+                  url={image.url}
+                  alt="Contributed image"
+                  href={image.url}
+                  className="w-28"
+                  landscape={landscape}
+                />
+              }
+              pending={writes.pending || dismissValue.pending}
+              onUse={() => void writes.apply({ kind: "image", key: image.candidate.id, image })}
+              onDismiss={
+                isAdmin
+                  ? () =>
+                      void dismissValue.run([
+                        {
+                          kind: "printing",
+                          candidateId: image.candidate.id,
+                          field: "imageUrl",
+                          value: image.candidate.imageUrl,
+                          label: "the image",
+                          source: passContributor(
+                            detail,
+                            submissions,
+                            image.candidate.candidateCardId,
+                          ).name,
+                        },
+                      ])
+                  : undefined
+              }
+              onReject={() => decisions.onReject(image.candidate.candidateCardId, "Image")}
+              onMove={
+                decisions.onMove && (() => decisions.onMove?.(image.candidate.candidateCardId))
+              }
+              onMarkApplied={() => decisions.onMarkApplied(image.candidate.candidateCardId)}
+            />
+          ))}
+          {decisions.dialogs}
+
+          {isAdmin && adding && (
+            <>
+              <Dropzone
+                multiple
+                accept="image/*"
+                disabled={uploading > 0}
+                icon={<UploadIcon className="text-muted-foreground size-5" />}
+                label="Drop images or click to upload"
+                hint="JPG, PNG or WebP, up to 50 MB each."
+                onFiles={(files) => void handleFiles(files)}
+              />
+              {uploading > 0 && (
+                <p className="text-muted-foreground flex items-center gap-2 text-sm">
+                  <Spinner />
+                  Uploading…
+                </p>
+              )}
+              {uploadError !== null && <p className="text-destructive text-sm">{uploadError}</p>}
+              <div className="flex gap-1">
+                <Input
+                  aria-label="Image address"
+                  placeholder="Or paste an image address, https://…"
+                  value={url}
+                  onChange={(event) => setUrl(event.target.value)}
+                  className="flex-1"
+                />
+                <Button
+                  variant="outline"
+                  disabled={url.trim().length === 0}
+                  pending={imageUpload.pending}
+                  onClick={() => void addUrl()}
+                >
+                  Add
+                </Button>
+                <Button variant="ghost" onClick={() => setAdding(false)}>
+                  Done
+                </Button>
+              </div>
+            </>
+          )}
+        </div>
+        <div className="grid gap-4 @sm:grid-cols-2">
+          {(actives.length === 0 ? [undefined] : actives).map((current) => (
+            <PrintingImageSwitcher
+              key={current?.id ?? face.id}
+              printingId={face.id}
+              face={side}
+              printingLabel={face.expectedPrintingId}
+              images={current === undefined ? [] : [current]}
+              caption={
+                current === undefined
+                  ? "No image"
+                  : `${imageOrigin(detail, current)}, added ${formatDay(current.addedAt)}`
+              }
+              siblingImages={siblingImagesOf(detail.printingImages, detail.printings, printingIds)}
+              derivedArtLabel={derived?.expectedPrintingId ?? null}
+              fallbackArtMode={face.fallbackArtMode}
+              fallbackImageFileId={face.fallbackImageFileId}
+              providerSettings={providerSettings}
+              invalidates={scope}
+              isAdmin={isAdmin}
+              runWrite={queueWrite}
+            />
+          ))}
+
+          {selectedStored !== undefined && (
+            <StoredCandidate
+              key={selectedStored.id}
+              image={selectedStored}
+              caption={`${imageOrigin(detail, selectedStored)}, added ${formatDay(selectedStored.addedAt)}`}
+              active={active ?? null}
+              otherPending={images.some(
+                (image) => image.id !== selectedStored.id && image.activateWhenRehosted,
+              )}
+              face={face}
+              scope={scope}
+              isAdmin={isAdmin}
+              landscape={landscape}
+            />
+          )}
+          {selectedSource !== undefined && (
+            <SourceCandidate
+              key={selectedSource.candidate.id}
+              image={selectedSource}
+              scope={scope}
+              dismissScope={cardRecordScope(cardSlug)}
+              record={face.expectedPrintingId}
+              hasActive={hasActive}
+              isAdmin={isAdmin}
+              landscape={landscape}
+              pending={writes.pending}
+              onUse={() =>
+                void writes.apply({
+                  kind: "image",
+                  key: selectedSource.candidate.id,
+                  image: selectedSource,
+                })
+              }
+            />
+          )}
+        </div>
+      </div>
+    </RecordSection>
+  );
+}
+
+function StoredCandidate({
+  image,
+  caption,
+  active,
+  otherPending,
+  face,
+  scope,
+  isAdmin,
+  landscape,
+}: {
+  image: AdminPrintingImageResponse;
+  caption: string;
+  active: AdminPrintingImageResponse | null;
+  otherPending: boolean;
+  face: AdminPrintingResponse;
+  scope: Scope;
+  isAdmin: boolean;
+  landscape: boolean;
+}) {
+  const queueWrite = useQueueWorkspaceWrite();
+  const activate = useActivatePrintingImage(scope);
+  const remove = useDeletePrintingImage(scope);
+  const keep = useKeepPrintingImage(scope);
+  const { data: access } = useAdminAccess();
+  const canKeep = hasAdminSection(access, "card-review");
+  const rotate = useRotatePrintingImage();
+  const setNeedsTrim = useSetPrintingImageNeedsTrim();
+  const setNeedsLevels = useSetPrintingImageNeedsLevels();
+  const editing = useImageEditPending(image.id);
+  const rehost = useRehostPrintingImage();
+  const moveFace = useSetDeskImageFace();
+  const { announce } = useWorkspaceUndo();
+  const [straightening, setStraightening] = useState(false);
+
+  const pending = activate.isPending || remove.isPending || keep.isPending;
+  const record = face.expectedPrintingId;
+
+  const unkeep = (imageId: string, signal: AbortSignal) =>
+    withWriteSignal(signal, () => unkeepPrintingImageFn({ data: { imageId }, signal }));
+  const reopensReview = (target: AdminPrintingImageResponse | null) =>
+    canKeep && target !== null && !target.isReviewed;
+  const restorable = image.rehostedUrl !== null && !otherPending;
+
+  async function undoMakeMain(signal: AbortSignal) {
+    if (active !== null && reopensReview(active)) {
+      await unkeep(active.id, signal);
+    }
+    await withWriteSignal(signal, () =>
+      activatePrintingImageFn({
+        data:
+          active === null
+            ? { imageId: image.id, active: false }
+            : { imageId: active.id, active: true },
+        signal,
+      }),
+    );
+    if (reopensReview(image)) {
+      await unkeep(image.id, signal);
+    }
+  }
+
+  const makeMain = (signal: AbortSignal) =>
+    runReportedMutation(async () => {
+      await activate.mutateAsync({ imageId: image.id, active: true }, { signal });
+      if (restorable) {
+        announce({
+          label: `Made an image main on ${record}`,
+          undoneLabel: `Undone: the earlier main image is back on ${record}`,
+          invalidates: undoScope(scope),
+          undo: undoMakeMain,
+        });
+      }
+    });
+
+  const keepAsExtra = (signal: AbortSignal) =>
+    runReportedMutation(async () => {
+      await keep.mutateAsync(image.id, { signal });
+      announce({
+        label: `Kept an image as an extra on ${record}`,
+        undoneLabel: `Undone: the image is waiting for review again on ${record}`,
+        invalidates: undoScope(scope),
+        undo: (undoSignal) => unkeep(image.id, undoSignal),
+      });
+    });
+
+  async function deleteImage() {
+    let ok = false;
+    await queueWrite(async (signal) => {
+      ok = await runReportedMutation(() => remove.mutateAsync(image.id, { signal }));
+    });
+    if (!ok) {
+      throw new Error("The image was not deleted.");
+    }
+  }
+  const pairedSide = face.side === 2 ? "front" : "back";
+
+  const url = printingImageDisplayUrl(image);
+  const decide = (
+    <>
+      <Button
+        size="sm"
+        disabled={pending}
+        pending={activate.isPending}
+        onClick={() => void queueWrite(makeMain)}
+      >
+        Make main
+      </Button>
+      {canKeep && !image.isReviewed && !image.activateWhenRehosted && (
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={pending}
+          pending={keep.isPending}
+          onClick={() => void queueWrite(keepAsExtra)}
+        >
+          Keep as extra
+        </Button>
+      )}
+      {isAdmin && (
+        <ConfirmActionButton
+          trigger={<Button variant="outline-destructive" size="sm" />}
+          disabled={pending}
+          title="Delete this image?"
+          description="The stored file is removed from this face."
+          confirmLabel="Delete"
+          onConfirm={deleteImage}
+        >
+          Delete
+        </ConfirmActionButton>
+      )}
+    </>
+  );
+
+  return (
+    <div className="w-full max-w-96 min-w-0 space-y-2 text-sm">
+      <ZoomableImage url={url} alt="Candidate" className="w-full" landscape={landscape} />
+      <span className="text-muted-foreground block break-words">{caption}</span>
+      <span className="flex flex-wrap gap-1">
+        <Badge variant={image.isReviewed ? "secondary" : "warning"}>
+          {image.isReviewed ? "Extra" : "Waiting for review"}
+        </Badge>
+        <RehostStatusBadge image={image} />
+      </span>
+      <div className="flex flex-wrap gap-1.5">{decide}</div>
+      <DropdownMenu>
+        <DropdownMenuTrigger render={<Button variant="ghost" size="sm" />}>
+          <EllipsisVerticalIcon />
+          Image tools
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          {image.rehostedUrl === null && image.originalUrl !== null && (
+            <DropdownMenuItem
+              onClick={() => void queueWrite((signal) => rehost.mutateAsync(image.id, { signal }))}
+            >
+              <DownloadIcon />
+              Rehost
+            </DropdownMenuItem>
+          )}
+          {image.activateWhenRehosted && (
+            <DropdownMenuItem
+              onClick={() =>
+                void queueWrite((signal) =>
+                  activate.mutateAsync({ imageId: image.id, active: false }, { signal }),
+                )
+              }
+            >
+              <XIcon />
+              Cancel going live
+            </DropdownMenuItem>
+          )}
+          {image.rehostedUrl !== null && (
+            <ImageEditMenuItems
+              image={image}
+              disabled={editing}
+              onStraighten={() => setStraightening(true)}
+              onRotate={(degrees) =>
+                void queueWrite((signal) =>
+                  rotate.mutateAsync(
+                    { imageId: image.id, rotation: ((image.rotation + degrees) % 360) as Rotation },
+                    { signal },
+                  ),
+                )
+              }
+              onToggleTrim={() =>
+                void queueWrite((signal) =>
+                  setNeedsTrim.mutateAsync(
+                    { imageId: image.id, needsTrim: !image.needsTrim },
+                    { signal },
+                  ),
+                )
+              }
+              onToggleLevels={() =>
+                void queueWrite((signal) =>
+                  setNeedsLevels.mutateAsync(
+                    { imageId: image.id, needsLevels: !image.needsLevels },
+                    { signal },
+                  ),
+                )
+              }
+            />
+          )}
+          {isAdmin && face.pairedFace !== null && (
+            <DropdownMenuItem
+              onClick={() =>
+                void queueWrite((signal) =>
+                  moveFace.mutateAsync(
+                    {
+                      printingImageId: image.id,
+                      printingId: face.id,
+                      face: pairedSide,
+                    },
+                    { signal },
+                  ),
+                )
+              }
+            >
+              <ArrowLeftRightIcon />
+              Move to {face.pairedFace.cardName}
+            </DropdownMenuItem>
+          )}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      {image.rehostedUrl !== null && (
+        <StraightenImageDialog
+          imageId={image.id}
+          quad={imageQuadOf(image)}
+          open={straightening}
+          onOpenChange={setStraightening}
+          runWrite={queueWrite}
+        />
+      )}
+    </div>
+  );
+}
+
+export function DeskFaceImagesSection({
+  printing,
+  imageFace,
+  images,
+  canEdit,
+  landscape,
+}: {
+  printing: DeskPrintingRow;
+  imageFace: DeskImage["face"];
+  images: DeskImage[];
+  canEdit: boolean;
+  landscape: boolean;
+}) {
+  const queueWrite = useQueueWorkspaceWrite();
+  const imageUpload = usePrintingImageUpload();
+  const [uploading, setUploading] = useState(0);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+
+  const faceImages = images.filter((image) => image.face === imageFace);
+  const active = faceImages.find((image) => image.isActive) ?? null;
+  const waiting = faceImages.filter((image) => !image.isActive);
+
+  async function handleFiles(files: File[]) {
+    setUploadError(null);
+    for (const file of files) {
+      setUploading((count) => count + 1);
+      await queueWrite(
+        (signal) =>
+          runReportedMutation(
+            () =>
+              imageUpload.upload(signal, {
+                printingId: printing.printingId,
+                image: { kind: "file", file },
+                mode: "additional",
+                face: imageFace,
+              }),
+            (error) => setUploadError(errorText(error, `Could not upload ${file.name}.`)),
+          ),
+        { limit: "upload" },
+      );
+      setUploading((count) => count - 1);
+    }
+  }
+
+  return (
+    <RecordSection title="Images">
+      {imageUpload.credit !== undefined && (
+        <p className="text-muted-foreground text-sm">Images are public with your credit.</p>
+      )}
+      <div className="flex flex-wrap gap-3">
+        <div className="space-y-1">
+          <PrintingImageBox
+            url={active === null ? null : deskImageSrc(active.url, "400w")}
+            alt={`Active image for ${printing.cardName}`}
+            className="w-40"
+            landscape={landscape}
+          />
+          <Badge variant="default">Active</Badge>
+        </div>
+        {waiting.map((image) => (
+          <DeskWaitingImage
+            key={image.printingImageId}
+            printing={printing}
+            image={image}
+            landscape={landscape}
+          />
+        ))}
+      </div>
+      {canEdit && (
+        <>
+          <Dropzone
+            multiple
+            accept="image/*"
+            disabled={uploading > 0}
+            icon={<UploadIcon className="text-muted-foreground size-5" />}
+            label="Drop images or click to upload"
+            hint="An admin activates uploads."
+            onFiles={(files) => void handleFiles(files)}
+          />
+          {uploading > 0 && (
+            <p className="text-muted-foreground flex items-center gap-2 text-sm">
+              <Spinner />
+              Uploading…
+            </p>
+          )}
+          {uploadError !== null && <p className="text-destructive text-sm">{uploadError}</p>}
+        </>
+      )}
+    </RecordSection>
+  );
+}
+
+function DeskWaitingImage({
+  printing,
+  image,
+  landscape,
+}: {
+  printing: DeskPrintingRow;
+  image: DeskImage;
+  landscape: boolean;
+}) {
+  const queueWrite = useQueueWorkspaceWrite();
+
+  return (
+    <div className="w-40 space-y-1">
+      <PrintingImageBox
+        url={deskImageSrc(image.url, "400w")}
+        alt={`Upload for ${printing.cardName}`}
+        className="w-40"
+        landscape={landscape}
+      />
+      <Badge variant="warning">Waiting for review</Badge>
+      {image.canDelete && (
+        <DeskImageControls
+          printingId={printing.printingId}
+          image={image}
+          canMoveFace={printing.pairedSide !== null}
+          runWrite={queueWrite}
+        />
+      )}
+    </div>
+  );
+}
+
+function hostOf(url: string): string {
+  return URL.canParse(url) ? new URL(url).hostname : url;
+}
+
+function CandidateGroup({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <div className="space-y-1.5">
+      <SectionHeading as="h4" size="sm">
+        {title}
+      </SectionHeading>
+      <div className="grid gap-1.5 @xl:grid-cols-2 @4xl:grid-cols-3">{children}</div>
+    </div>
+  );
+}
+
+function CandidateRow({
+  url,
+  title,
+  detail,
+  status,
+  tone,
+  selected,
+  dashed = false,
+  landscape,
+  onSelect,
+}: {
+  url: string | null;
+  title: string;
+  detail: string;
+  status: string;
+  tone: "warning" | "secondary" | "neutral";
+  selected: boolean;
+  dashed?: boolean;
+  landscape: boolean;
+  onSelect: () => void;
+}) {
+  return (
+    <Pressable
+      aria-pressed={selected}
+      className={cn(
+        "flex w-full items-center gap-3 rounded-lg border p-2 text-left",
+        selected ? "border-primary bg-muted" : "hover:bg-muted/50",
+      )}
+      onClick={onSelect}
+    >
+      <PrintingImageBox
+        url={url}
+        alt=""
+        className={cn("w-14 shrink-0", dashed && "border-dashed")}
+        landscape={landscape}
+      />
+      <span className="min-w-0 space-y-1">
+        <span className="block font-medium break-words">{title}</span>
+        <span className="text-muted-foreground block text-sm break-words">{detail}</span>
+        <Badge variant={tone}>{status}</Badge>
+      </span>
+    </Pressable>
+  );
+}
+
+function SourceCandidate({
+  image,
+  scope,
+  dismissScope,
+  record,
+  hasActive,
+  isAdmin,
+  landscape,
+  pending,
+  onUse,
+}: {
+  image: SourceImageCandidate;
+  scope: Scope;
+  dismissScope: Scope;
+  record: string;
+  hasActive: boolean;
+  isAdmin: boolean;
+  landscape: boolean;
+  pending: boolean;
+  onUse: () => void;
+}) {
+  const queueWrite = useQueueWorkspaceWrite();
+  const store = useSetCandidatePrintingImage(scope);
+  const dismissValue = useDismissSuggestion(dismissScope, record);
+  const { announce } = useWorkspaceUndo();
+
+  const storeBeside = (signal: AbortSignal) =>
+    runReportedMutation(async () => {
+      const stored = await store.mutateAsync(
+        { candidatePrintingId: image.candidate.id, mode: "additional" },
+        { signal },
+      );
+      const entry = isAdmin ? sourceImageUndo(stored, "additional", record, scope) : null;
+      if (entry !== null) {
+        announce(entry);
+      }
+    });
+
+  return (
+    <div className="w-full max-w-96 min-w-0 space-y-2 text-sm">
+      <ZoomableImage url={image.url} alt="Candidate" className="w-full" landscape={landscape} />
+      <span className="text-muted-foreground block break-words">
+        From {image.provider},{" "}
+        <TextLink variant="muted" href={image.url} target="_blank" rel="noreferrer">
+          {hostOf(image.url)}
+        </TextLink>
+      </span>
+      <span className="flex flex-wrap gap-1">
+        <Badge variant="neutral">Not stored</Badge>
+      </span>
+      <div className="flex flex-wrap gap-1.5">
+        <Button size="sm" disabled={pending} pending={pending} onClick={onUse}>
+          Make main
+        </Button>
+        {hasActive && (
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={pending || store.isPending}
+            pending={store.isPending}
+            onClick={() => void queueWrite(storeBeside)}
+          >
+            Store beside
+          </Button>
+        )}
+        {isAdmin && (
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={dismissValue.pending}
+            onClick={() =>
+              void dismissValue.run([
+                {
+                  kind: "printing",
+                  candidateId: image.candidate.id,
+                  field: "imageUrl",
+                  value: image.candidate.imageUrl,
+                  label: "the image",
+                  source: image.provider,
+                },
+              ])
+            }
+          >
+            Hide value
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}

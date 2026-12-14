@@ -1,0 +1,304 @@
+import { readFileSync } from "node:fs";
+
+import type { APIRequestContext, Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
+
+import { isApiCall } from "../../helpers/api-endpoint.js";
+import type { E2eState } from "../../helpers/constants.js";
+import { API_BASE_URL, STATE_FILE, WEB_BASE_URL } from "../../helpers/constants.js";
+import { connectToDb, deleteUser, firstRow } from "../../helpers/db.js";
+
+type Sql = ReturnType<typeof connectToDb>;
+
+function loadDb(): Sql {
+  const state: E2eState = JSON.parse(readFileSync(STATE_FILE, "utf-8"));
+  return connectToDb(state.tempDbUrl);
+}
+
+async function signUp(request: APIRequestContext, email: string, password: string) {
+  const response = await request.post(`${API_BASE_URL}/api/auth/sign-up/email`, {
+    headers: { Origin: WEB_BASE_URL },
+    data: { email, password, name: "Collections CRUD E2E" },
+  });
+  expect(response.ok()).toBeTruthy();
+}
+
+async function signIn(request: APIRequestContext, email: string, password: string) {
+  const response = await request.post(`${API_BASE_URL}/api/auth/sign-in/email`, {
+    headers: { Origin: WEB_BASE_URL },
+    data: { email, password },
+  });
+  expect(response.ok()).toBeTruthy();
+}
+
+async function createAndLogin(page: Page): Promise<string> {
+  const sql = loadDb();
+  const email = `collections-crud-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@test.com`;
+  const password = "CollectionsE2ePassword1!";
+  try {
+    await signUp(page.request, email, password);
+    await sql`UPDATE users SET email_verified = true WHERE email = ${email}`;
+  } finally {
+    await sql.end();
+  }
+  await signIn(page.request, email, password);
+  return email;
+}
+
+async function apiCreateCollection(page: Page, name: string): Promise<string> {
+  const response = await page.request.post(`${API_BASE_URL}/api/v1/collections`, {
+    headers: { Origin: WEB_BASE_URL },
+    data: { name },
+  });
+  expect(response.ok()).toBeTruthy();
+  const body = (await response.json()) as { id: string };
+  return body.id;
+}
+
+async function getInboxId(email: string): Promise<string> {
+  const sql = loadDb();
+  try {
+    const rows = (await sql`
+      SELECT c.id
+      FROM collections c
+      JOIN users u ON u.id = c.user_id
+      WHERE u.email = ${email} AND c.is_inbox = true
+      LIMIT 1
+    `) as { id: string }[];
+    expect(rows.length).toBe(1);
+    return firstRow(rows, `inbox for ${email}`).id;
+  } finally {
+    await sql.end();
+  }
+}
+
+async function seedCopiesInCollection(
+  email: string,
+  collectionId: string,
+  count: number,
+): Promise<void> {
+  const sql = loadDb();
+  try {
+    await sql`
+      INSERT INTO copies (collection_id, printing_id)
+      SELECT ${collectionId}::uuid, p.id
+      FROM users u
+      CROSS JOIN LATERAL (SELECT id FROM printings ORDER BY id LIMIT ${count}) p
+      WHERE u.email = ${email}
+    `;
+  } finally {
+    await sql.end();
+  }
+}
+
+async function countCopiesInCollection(collectionId: string): Promise<number> {
+  const sql = loadDb();
+  try {
+    const rows = (await sql`
+      SELECT COUNT(*)::int AS count
+      FROM copies
+      WHERE collection_id = ${collectionId}
+    `) as { count: number }[];
+    return firstRow(rows, `copy count of ${collectionId}`).count;
+  } finally {
+    await sql.end();
+  }
+}
+
+test.describe("collections CRUD", () => {
+  let userEmail: string | undefined;
+
+  test.afterEach(async () => {
+    if (userEmail) {
+      await deleteUser(userEmail);
+      userEmail = undefined;
+    }
+  });
+
+  test.describe("create", () => {
+    test("creates a collection, appears in sidebar, navigates to it", async ({ page }) => {
+      userEmail = await createAndLogin(page);
+      await page.goto("/collections");
+      await expect(page.getByRole("link", { name: "Inbox" })).toBeVisible({ timeout: 15_000 });
+
+      await page.getByRole("button", { name: "New collection" }).click();
+
+      const input = page.getByPlaceholder("Collection name");
+      await expect(input).toBeFocused();
+
+      const name = `E2E Create ${Date.now()}`;
+      await input.fill(name);
+
+      const createRequest = page.waitForRequest((req) =>
+        isApiCall(req, "POST", "/api/v1/collections"),
+      );
+      await input.press("Enter");
+      await createRequest;
+
+      const sidebarLink = page.getByRole("link", { name });
+      await expect(sidebarLink).toBeVisible();
+      await sidebarLink.click();
+
+      await expect(page).toHaveURL(/\/collections\/[0-9a-f-]+/u);
+      await expect(page.getByRole("heading", { name })).toBeVisible();
+    });
+
+    test("whitespace-only input does not create a collection", async ({ page }) => {
+      userEmail = await createAndLogin(page);
+      await page.goto("/collections");
+      await expect(page.getByRole("link", { name: "Inbox" })).toBeVisible({ timeout: 15_000 });
+
+      let createCalls = 0;
+      page.on("request", (req) => {
+        if (isApiCall(req, "POST", "/api/v1/collections")) {
+          createCalls += 1;
+        }
+      });
+
+      await page.getByRole("button", { name: "New collection" }).click();
+      const input = page.getByPlaceholder("Collection name");
+      await input.fill("   ");
+      await input.press("Enter");
+      // Input is still open (handleCreate returns without flipping isCreating).
+      await expect(input).toBeVisible();
+
+      // A create from the whitespace submit would go out before this one.
+      const name = `After Blank ${Date.now()}`;
+      await input.fill(name);
+      const createRequest = page.waitForRequest((req) =>
+        isApiCall(req, "POST", "/api/v1/collections"),
+      );
+      await input.press("Enter");
+      await createRequest;
+      expect(createCalls).toBe(1);
+      await expect(page.getByRole("link", { name })).toBeVisible();
+    });
+
+    test("Escape closes the create dialog and restores the button", async ({ page }) => {
+      userEmail = await createAndLogin(page);
+      await page.goto("/collections");
+      await expect(page.getByRole("link", { name: "Inbox" })).toBeVisible({ timeout: 15_000 });
+
+      const newCollectionButton = page.getByRole("button", { name: "New collection" });
+      await newCollectionButton.click();
+
+      const input = page.getByPlaceholder("Collection name");
+      await expect(input).toBeVisible();
+
+      await page.keyboard.press("Escape");
+
+      await expect(input).toHaveCount(0);
+      await expect(newCollectionButton).toBeVisible();
+    });
+
+    test("blur with typed text keeps the input open", async ({ page }) => {
+      userEmail = await createAndLogin(page);
+      await page.goto("/collections");
+      await expect(page.getByRole("link", { name: "Inbox" })).toBeVisible({ timeout: 15_000 });
+
+      await page.getByRole("button", { name: "New collection" }).click();
+      const input = page.getByPlaceholder("Collection name");
+      await input.fill("Pending name");
+
+      // Moving focus off the field keeps the typed name and the dialog open.
+      await input.press("Tab");
+      await expect(input).not.toBeFocused();
+
+      await expect(input).toBeVisible();
+      await expect(input).toHaveValue("Pending name");
+      await expect(page.getByRole("button", { name: "New collection" })).toHaveCount(0);
+    });
+  });
+
+  test.describe("delete", () => {
+    test("opens the dialog and cancel keeps the collection", async ({ page }) => {
+      userEmail = await createAndLogin(page);
+      const name = `E2E Delete Cancel ${Date.now()}`;
+      const collectionId = await apiCreateCollection(page, name);
+
+      await page.goto(`/collections/${collectionId}`);
+      await expect(page.getByRole("link", { name })).toBeVisible({ timeout: 15_000 });
+
+      await page.getByRole("button", { name: "Collection actions" }).click();
+      await page.getByRole("menuitem", { name: "Delete collection" }).click();
+
+      const dialog = page.getByRole("alertdialog");
+      await expect(dialog.getByText("Delete collection")).toBeVisible();
+      await expect(dialog.getByText(new RegExp(name, "u"))).toBeVisible();
+      await expect(dialog.getByText("This collection is empty.")).toBeVisible();
+
+      await dialog.getByRole("button", { name: "Cancel" }).click();
+      await expect(dialog).toHaveCount(0);
+      await expect(page.getByRole("link", { name })).toBeVisible();
+    });
+
+    test("confirm deletes the collection, redirects to /collections", async ({ page }) => {
+      userEmail = await createAndLogin(page);
+      const name = `E2E Delete Confirm ${Date.now()}`;
+      const collectionId = await apiCreateCollection(page, name);
+
+      await page.goto(`/collections/${collectionId}`);
+      await expect(page.getByRole("link", { name })).toBeVisible({ timeout: 15_000 });
+
+      await page.getByRole("button", { name: "Collection actions" }).click();
+      await page.getByRole("menuitem", { name: "Delete collection" }).click();
+
+      const dialog = page.getByRole("alertdialog");
+      const deleteRequest = page.waitForRequest((req) =>
+        isApiCall(req, "DELETE", "/api/v1/collections/{id}"),
+      );
+      await dialog.getByRole("button", { name: "Delete" }).click();
+      await deleteRequest;
+
+      await expect(page).toHaveURL(/\/collections(?:\?.*)?$/u, { timeout: 15_000 });
+      await expect(page.getByRole("link", { name })).toHaveCount(0);
+    });
+
+    test("non-empty delete moves copies to Inbox", async ({ page }) => {
+      const email = await createAndLogin(page);
+      userEmail = email;
+      const name = `E2E Delete NonEmpty ${Date.now()}`;
+      const collectionId = await apiCreateCollection(page, name);
+      await seedCopiesInCollection(email, collectionId, 2);
+      const inboxId = await getInboxId(email);
+
+      await page.goto(`/collections/${collectionId}`);
+      await expect(page.getByRole("link", { name })).toBeVisible({ timeout: 15_000 });
+
+      await page.getByRole("button", { name: "Collection actions" }).click();
+      await page.getByRole("menuitem", { name: "Delete collection" }).click();
+
+      const dialog = page.getByRole("alertdialog");
+      await expect(
+        dialog.getByText(/The 2 cards in this collection will be moved to your Inbox\./u),
+      ).toBeVisible();
+
+      const deleteRequest = page.waitForRequest((req) =>
+        isApiCall(req, "DELETE", "/api/v1/collections/{id}"),
+      );
+      await dialog.getByRole("button", { name: "Delete" }).click();
+      await deleteRequest;
+
+      await expect(page).toHaveURL(/\/collections(?:\?.*)?$/u, { timeout: 15_000 });
+
+      await expect.poll(() => countCopiesInCollection(inboxId), { timeout: 10_000 }).toBe(2);
+      expect(await countCopiesInCollection(collectionId)).toBe(0);
+    });
+  });
+
+  test.describe("inbox is undeletable", () => {
+    test("the delete trigger is not rendered on the Inbox", async ({ page }) => {
+      const email = await createAndLogin(page);
+      userEmail = email;
+      const inboxId = await getInboxId(email);
+
+      await page.goto(`/collections/${inboxId}`);
+      await expect(page.getByRole("link", { name: "Inbox" })).toBeVisible({ timeout: 15_000 });
+
+      // The Inbox keeps its Collection actions kebab, but canDeleteCollection
+      // is false, so "Delete collection" isn't rendered inside it.
+      await page.getByRole("button", { name: "Collection actions" }).click();
+      await expect(page.getByRole("menuitem", { name: "Delete collection" })).toHaveCount(0);
+    });
+  });
+});

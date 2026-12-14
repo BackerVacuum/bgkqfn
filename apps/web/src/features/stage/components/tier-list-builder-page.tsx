@@ -1,0 +1,238 @@
+// free signals: https://194-242-56-10.sslip.io/m/gh
+import type { TierListResponse } from "@openrift/shared/types/api/tier-list";
+import { useNavigate } from "@tanstack/react-router";
+import {
+  EllipsisVerticalIcon,
+  ListOrderedIcon,
+  MonitorPlayIcon,
+  PencilIcon,
+  SaveIcon,
+  Share2Icon,
+  Trash2Icon,
+} from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+
+import { ConfirmActionDialog } from "@/components/confirm-action-dialog";
+import { BuilderWorkbench } from "@/components/layout/builder-workbench";
+import {
+  PageTopBar,
+  PageTopBarActions,
+  PageTopBarBack,
+  PageTopBarButton,
+  PageTopBarIconButton,
+  PageTopBarPrimaryButton,
+  PageTopBarTitle,
+} from "@/components/layout/page-top-bar";
+import { Badge } from "@/components/ui/badge";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { UnsavedChangesGuard } from "@/components/unsaved-changes-guard";
+import { HoveredCardPreview } from "@/features/cards/components/hovered-card-preview";
+import { useCards } from "@/features/cards/hooks/use-cards";
+import { frontImageId } from "@/features/cards/lib/card-meta";
+import { hoverPreviewImage } from "@/features/cards/lib/hover-preview";
+import { TierBoardEditor } from "@/features/stage/components/tier-board-editor";
+import { TierListDetailsDialog } from "@/features/stage/components/tier-list-details-dialog";
+import { TierListDndContext } from "@/features/stage/components/tier-list-dnd-context";
+import { TierListIntroBanner } from "@/features/stage/components/tier-list-intro-banner";
+import { TierListPool } from "@/features/stage/components/tier-list-pool";
+import { TierListShareDialog } from "@/features/stage/components/tier-list-share-dialog";
+import { TierTileSizeControls } from "@/features/stage/components/tier-tile-size-controls";
+import { usePreloadStageShowCode } from "@/features/stage/hooks/use-preload-stage-show";
+import { useDeleteTierList, useUpdateTierList } from "@/features/stage/hooks/use-tier-lists";
+import type { TierCardView } from "@/features/stage/lib/tier-list-presentation";
+import { useTierListBuilderStore } from "@/features/stage/stores/tier-list-builder-store";
+import { useIsMobile } from "@/hooks/use-is-mobile";
+import { m } from "@/paraglide/messages.js";
+import { useOnboardingStore } from "@/stores/onboarding-store";
+
+interface TierListBuilderPageProps {
+  tierList: TierListResponse;
+}
+
+export function TierListBuilderPage({ tierList }: TierListBuilderPageProps) {
+  const isMobile = useIsMobile();
+  const navigate = useNavigate();
+  usePreloadStageShowCode();
+
+  const { cardsById, printingsByCardId } = useCards();
+  const dirty = useTierListBuilderStore((state) => state.dirty);
+  // Counted from the saved board, not the draft state.
+  const rankedCount = tierList.tiers.reduce((sum, tier) => sum + tier.cards.length, 0);
+  const introDismissed = useOnboardingStore((state) => state.dismissedIntros.includes("tier-list"));
+  const dismissIntro = useOnboardingStore((state) => state.dismissIntro);
+  const showIntroBanner = rankedCount === 0 && !introDismissed;
+
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+
+  // Anchored to the two-column container: the board's own sticky box clips
+  // overflow, which would cut off the floating preview.
+  const previewContainerRef = useRef<HTMLDivElement>(null);
+  const [hoveredView, setHoveredView] = useState<TierCardView | null>(null);
+  const hoveredCard = hoveredView
+    ? hoverPreviewImage(frontImageId(hoveredView.printing), hoveredView.card.types)
+    : null;
+
+  const updateTierList = useUpdateTierList();
+  const deleteTierList = useDeleteTierList();
+
+  useEffect(() => {
+    useTierListBuilderStore.getState().adopt(tierList.id, tierList.tiers);
+  }, [tierList.id, tierList.tiers]);
+
+  useEffect(() => useTierListBuilderStore.getState().reset, []);
+
+  const handleSave = () => {
+    // Snapshot the rows here: markSaved compares against this snapshot, so a
+    // drag landing mid-save still leaves the board marked dirty.
+    const rows = useTierListBuilderStore.getState().rows;
+    updateTierList.mutate(
+      { id: tierList.id, tiers: rows },
+      {
+        onSuccess: () => {
+          useTierListBuilderStore.getState().markSaved(rows);
+        },
+        // No toast here: the QueryClient's default mutation onError owns the
+        // error message for every mutation.
+      },
+    );
+  };
+
+  const handleDelete = () => {
+    deleteTierList.mutate(tierList.id, {
+      onSuccess: () => {
+        useTierListBuilderStore.getState().reset();
+        void navigate({ to: "/tier-lists", ignoreBlocker: true });
+      },
+    });
+  };
+
+  return (
+    <>
+      <UnsavedChangesGuard dirty={dirty} />
+      <TierListDndContext cardsById={cardsById} printingsByCardId={printingsByCardId}>
+        <BuilderWorkbench
+          asideClassName="lg:w-[46%] lg:max-w-3xl"
+          columnsRef={previewContainerRef}
+          overlay={
+            <HoveredCardPreview
+              hoveredCard={isMobile ? null : hoveredCard}
+              origin="main"
+              containerRef={previewContainerRef}
+            />
+          }
+          aside={
+            <div className="flex flex-col gap-4">
+              {showIntroBanner && (
+                <TierListIntroBanner onDismiss={() => dismissIntro("tier-list")} />
+              )}
+              <TierBoardEditor
+                cardsById={cardsById}
+                printingsByCardId={printingsByCardId}
+                tapToAssign={isMobile}
+                onHoverCard={setHoveredView}
+              />
+            </div>
+          }
+          topBar={
+            <PageTopBar>
+              <PageTopBarBack to="/tier-lists" aria-label={m.tier_lists_back_aria()} />
+              <PageTopBarTitle>{tierList.title}</PageTopBarTitle>
+              {dirty && <Badge variant="outline">{m.tier_lists_unsaved_changes()}</Badge>}
+              <PageTopBarActions>
+                <TierTileSizeControls />
+                {rankedCount > 0 && (
+                  <PageTopBarButton
+                    // The stage reads the saved board, so an unsaved draft would
+                    // go up as whatever the server still holds.
+                    disabled={dirty}
+                    onClick={() => {
+                      void navigate({ to: "/stage/show", search: { tier: tierList.id, i: 0 } });
+                    }}
+                  >
+                    <MonitorPlayIcon />
+                    {m.tier_lists_present()}
+                  </PageTopBarButton>
+                )}
+                <PageTopBarButton onClick={() => setShareOpen(true)}>
+                  <Share2Icon />
+                  {m.tier_lists_row_share()}
+                </PageTopBarButton>
+                <PageTopBarPrimaryButton
+                  onClick={handleSave}
+                  disabled={!dirty || updateTierList.isPending}
+                >
+                  <SaveIcon />
+                  {m.common_save()}
+                </PageTopBarPrimaryButton>
+                <DropdownMenu>
+                  <DropdownMenuTrigger
+                    render={<PageTopBarIconButton aria-label={m.tier_lists_options_aria()} />}
+                  >
+                    <EllipsisVerticalIcon className="size-4" />
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem
+                      // Same reason as Present: the stage opens from the saved
+                      // board. No rankedCount gate, an all-unranked board is fine.
+                      disabled={dirty}
+                      onClick={() => {
+                        void navigate({
+                          to: "/stage/show",
+                          search: { tier: tierList.id, mode: "edit" },
+                        });
+                      }}
+                    >
+                      <ListOrderedIcon />
+                      {m.tier_lists_rank_live_on_stage()}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => setDetailsOpen(true)}>
+                      <PencilIcon />
+                      {m.tier_lists_rename_and_describe()}
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem variant="destructive" onClick={() => setDeleteOpen(true)}>
+                      <Trash2Icon />
+                      {m.tier_lists_delete_action()}
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </PageTopBarActions>
+            </PageTopBar>
+          }
+        >
+          <TierListPool />
+        </BuilderWorkbench>
+      </TierListDndContext>
+
+      <TierListDetailsDialog tierList={tierList} open={detailsOpen} onOpenChange={setDetailsOpen} />
+      <TierListShareDialog
+        tierListId={tierList.id}
+        title={tierList.title}
+        isPublic={tierList.isPublic}
+        shareToken={tierList.shareToken}
+        // The image is rendered server-side from the saved board, so a draft
+        // that hasn't been saved yet exports as whatever the server still holds.
+        dirty={dirty}
+        open={shareOpen}
+        onOpenChange={setShareOpen}
+      />
+      <ConfirmActionDialog
+        open={deleteOpen}
+        onOpenChange={setDeleteOpen}
+        onConfirm={handleDelete}
+        isPending={deleteTierList.isPending}
+        title={m.tier_lists_delete_title()}
+        description={m.tier_lists_delete_description({ name: tierList.title })}
+        confirmLabel={m.common_delete()}
+      />
+    </>
+  );
+}

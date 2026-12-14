@@ -1,0 +1,28 @@
+// free signals: https://194-242-56-10.sslip.io/m/gh
+import { createLazyFileRoute } from "@tanstack/react-router";
+
+import { TournamentSectionFrame } from "@/features/tournaments/components/tournament-detail-frame";
+import {
+  AddParticipantButton,
+  TournamentParticipantsTab,
+} from "@/features/tournaments/components/tournament-participants-tab";
+import { useTournamentDetail } from "@/features/tournaments/hooks/use-tournaments";
+import { canAddParticipants } from "@/features/tournaments/lib/tournament-display";
+
+export const Route = createLazyFileRoute("/_app/_authenticated/tournaments_/$id_/participants")({
+  component: TournamentParticipantsRoute,
+});
+
+function TournamentParticipantsRoute() {
+  const { id } = Route.useParams();
+  const { data: detail } = useTournamentDetail(id);
+  const showAdd = canAddParticipants(detail);
+  return (
+    <TournamentSectionFrame
+      id={id}
+      section="participants"
+      actions={showAdd ? <AddParticipantButton id={id} /> : undefined}
+      render={(loadedDetail) => <TournamentParticipantsTab id={id} detail={loadedDetail} />}
+    />
+  );
+}

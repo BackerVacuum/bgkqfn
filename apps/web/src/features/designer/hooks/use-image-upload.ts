@@ -1,0 +1,75 @@
+// free signals: https://194-242-56-10.sslip.io/m/gh
+import { useState } from "react";
+
+import {
+  isAcceptedImageType,
+  scaledDimensions,
+  shouldDownscale,
+} from "@/features/designer/lib/card-designer";
+import { useCardDesignerStore } from "@/features/designer/stores/card-designer-store";
+import { loadImage } from "@/lib/load-image";
+import { readAsDataUrl } from "@/lib/read-as-data-url";
+import { m } from "@/paraglide/messages.js";
+
+/**
+ * Best-effort: any failure (no canvas, decode error) yields the input
+ * unchanged with an unknown aspect so the upload still succeeds.
+ */
+async function prepareImage(dataUrl: string): Promise<{ dataUrl: string; aspect: number | null }> {
+  let image: HTMLImageElement;
+  try {
+    image = await loadImage(dataUrl);
+  } catch {
+    return { dataUrl, aspect: null };
+  }
+  const aspect =
+    image.naturalWidth > 0 && image.naturalHeight > 0
+      ? image.naturalWidth / image.naturalHeight
+      : null;
+  if (!shouldDownscale(image.naturalWidth, image.naturalHeight)) {
+    return { dataUrl, aspect };
+  }
+  const { width, height } = scaledDimensions(image.naturalWidth, image.naturalHeight);
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext("2d");
+  if (!context) {
+    return { dataUrl, aspect };
+  }
+  context.drawImage(image, 0, 0, width, height);
+  return { dataUrl: canvas.toDataURL("image/png"), aspect };
+}
+
+interface UseImageUpload {
+  handleFile: (file: File) => Promise<void>;
+  loading: boolean;
+  error: string | null;
+}
+
+/** Nothing is uploaded to a server; the image is read and resized client-side. */
+export function useImageUpload(): UseImageUpload {
+  const setImage = useCardDesignerStore((state) => state.setImage);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const handleFile = async (file: File) => {
+    setError(null);
+    if (!isAcceptedImageType(file.type)) {
+      setError(m.designer_background_not_image());
+      return;
+    }
+    setLoading(true);
+    const prepared = await readAsDataUrl(file)
+      .then(prepareImage)
+      .catch(() => null);
+    if (prepared) {
+      setImage(prepared.dataUrl, prepared.aspect);
+    } else {
+      setError(m.designer_background_unreadable());
+    }
+    setLoading(false);
+  };
+
+  return { handleFile, loading, error };
+}

@@ -1,0 +1,179 @@
+// 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+import { Hono } from "hono";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { registerRouterForTest } from "../../../test/mount-router.js";
+import { readJson } from "../../../test/read-json.js";
+import type { Variables } from "../../../types.js";
+import { adminMarketplaceGroupsRouter } from "./admin-marketplace-groups";
+
+const mockMktAdmin = {
+  listAllGroups: vi.fn(),
+  stagingCountsByMarketplaceGroup: vi.fn(),
+  assignedCountsByMarketplaceGroup: vi.fn(),
+  updateGroup: vi.fn(),
+  getGroup: vi.fn(),
+};
+const mockAdminEvents = { insert: vi.fn() };
+
+// Mounts the oRPC router directly, skipping requireAdmin; AppErrors are bridged
+// to ORPCErrors inside the router, so 4xx responses carry `{ message }`.
+
+const USER_ID = "a0000000-0001-4000-a000-000000000001";
+
+const app = new Hono<{ Variables: Variables }>();
+app.use("*", async (c, next) => {
+  c.set("user", { id: USER_ID } as never);
+  c.set("repos", { marketplaceAdmin: mockMktAdmin, adminEvents: mockAdminEvents } as never);
+  await next();
+});
+registerRouterForTest(app, adminMarketplaceGroupsRouter);
+
+const dbGroup1 = {
+  marketplace: "tcgplayer",
+  groupId: 100,
+  name: "Origin Set",
+  abbreviation: "OGS",
+  groupKind: "basic" as const,
+  setId: null,
+};
+
+const dbGroup2 = {
+  marketplace: "cardmarket",
+  groupId: 200,
+  name: null,
+  abbreviation: null,
+  groupKind: "basic" as const,
+  setId: null,
+};
+
+describe("GET /marketplace-groups", () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+  });
+
+  it("returns 200 with groups including staging and assigned counts", async () => {
+    mockMktAdmin.listAllGroups.mockResolvedValue([dbGroup1, dbGroup2]);
+    mockMktAdmin.stagingCountsByMarketplaceGroup.mockResolvedValue([
+      { marketplace: "tcgplayer", groupId: 100, count: 50 },
+    ]);
+    mockMktAdmin.assignedCountsByMarketplaceGroup.mockResolvedValue([
+      { marketplace: "tcgplayer", groupId: 100, count: 30 },
+      { marketplace: "cardmarket", groupId: 200, count: 10 },
+    ]);
+
+    const res = await app.request("/api/admin/v1/marketplace-groups");
+    expect(res.status).toBe(200);
+    const json = await readJson(res);
+    expect(json.groups).toHaveLength(2);
+    expect(json.groups[0]).toEqual({
+      marketplace: "tcgplayer",
+      groupId: 100,
+      name: "Origin Set",
+      abbreviation: "OGS",
+      groupKind: "basic",
+      setId: null,
+      stagedCount: 50,
+      assignedCount: 30,
+    });
+    expect(json.groups[1]).toEqual({
+      marketplace: "cardmarket",
+      groupId: 200,
+      name: null,
+      abbreviation: null,
+      groupKind: "basic",
+      setId: null,
+      stagedCount: 0,
+      assignedCount: 10,
+    });
+  });
+});
+
+describe("PATCH /marketplace-groups/:marketplace/:id", () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    mockMktAdmin.getGroup.mockResolvedValue({
+      name: "Origin Set",
+      groupKind: "basic",
+      setId: null,
+    });
+  });
+
+  it("records old and new values of the changed fields only", async () => {
+    mockMktAdmin.updateGroup.mockResolvedValue(true);
+    await app.request("/api/admin/v1/marketplace-groups/tcgplayer/100", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ groupKind: "special" }),
+    });
+    expect(mockAdminEvents.insert).toHaveBeenCalledWith({
+      actorUserId: USER_ID,
+      action: "marketplace-group.update",
+      entityType: "marketplace-group",
+      entityId: "tcgplayer:100",
+      entityLabel: "Origin Set",
+      oldValues: { groupKind: "basic" },
+      newValues: { groupKind: "special" },
+    });
+  });
+
+  it.each([
+    {
+      name: "updating groupKind",
+      marketplace: "cardmarket",
+      groupId: 200,
+      patch: { groupKind: "special" },
+    },
+    {
+      name: "assigning a setId",
+      marketplace: "tcgplayer",
+      groupId: 100,
+      patch: { setId: "019cfc3b-0389-744b-837c-792fd586300e" },
+    },
+    {
+      name: "clearing setId to null",
+      marketplace: "tcgplayer",
+      groupId: 100,
+      patch: { setId: null },
+    },
+  ])("returns 204 when $name", async ({ marketplace, groupId, patch }) => {
+    mockMktAdmin.updateGroup.mockResolvedValue(true);
+    const res = await app.request(`/api/admin/v1/marketplace-groups/${marketplace}/${groupId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    });
+    expect(res.status).toBe(204);
+    expect(mockMktAdmin.updateGroup).toHaveBeenCalledWith(marketplace, groupId, patch);
+  });
+
+  it("returns 400 when setId is not a UUID", async () => {
+    const res = await app.request("/api/admin/v1/marketplace-groups/tcgplayer/100", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ setId: "not-a-uuid" }),
+    });
+    expect(res.status).toBe(400);
+  });
+
+  it("returns 400 when body is empty", async () => {
+    const res = await app.request("/api/admin/v1/marketplace-groups/tcgplayer/100", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    expect(res.status).toBe(400);
+  });
+
+  it("returns 404 when group not found", async () => {
+    mockMktAdmin.updateGroup.mockResolvedValue(false);
+    const res = await app.request("/api/admin/v1/marketplace-groups/tcgplayer/999", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Unknown" }),
+    });
+    expect(res.status).toBe(404);
+    const json = await readJson(res);
+    expect(json.message).toContain("not found");
+  });
+});

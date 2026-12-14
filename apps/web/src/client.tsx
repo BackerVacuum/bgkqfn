@@ -1,0 +1,70 @@
+// 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+// Must stay the first import: it installs shims for built-ins newer than the
+// browserslist floor, and the modules below reach code that calls them.
+// oxlint-disable-next-line import/no-unassigned-import -- side-effect module by design; it patches globals
+import "./lib/polyfills";
+import { StartClient } from "@tanstack/react-start/client";
+import { StrictMode } from "react";
+import { hydrateRoot } from "react-dom/client";
+
+import { isHydrationSettled } from "./lib/app-diagnostics";
+import { bufferHydrationError } from "./lib/hydration-error-buffer";
+import type { HydrationErrorPhase } from "./lib/hydration-error-buffer";
+import { initVisibilityVersionCheck } from "./lib/stale-bundle";
+import {
+  initChunkErrorReloader,
+  reloadIfChunkLoadError,
+  reloadIfUncaughtBareThrow,
+} from "./lib/stale-bundle-reload";
+import { initInstallPromptCapture } from "./stores/install-store";
+
+if (import.meta.env.DEV && import.meta.env.VITE_DEVTOOLS) {
+  const { scan } = await import("react-scan");
+  scan({ enabled: true });
+}
+
+/**
+ * These callbacks fire for the app's whole lifetime, not just hydration, so
+ * reports are stamped with whether they landed before the root shell's first effect.
+ */
+function reportHydrationError(
+  phase: HydrationErrorPhase,
+  error: unknown,
+  errorInfo: { componentStack?: string | null },
+): void {
+  const duringHydration = !isHydrationSettled();
+  const label = duringHydration ? "hydration" : "render";
+  console.error(`[${label}:${phase}]`, error, errorInfo.componentStack ?? "(no component stack)");
+  if (reloadIfChunkLoadError(error)) {
+    return;
+  }
+  if (import.meta.env.PROD) {
+    bufferHydrationError({
+      phase,
+      duringHydration,
+      error,
+      componentStack: errorInfo.componentStack,
+    });
+  }
+  // onUncaughtError replaces React's default, so this error never reaches the
+  // window "error" listener where initChunkErrorReloader's recovery lives.
+  if (phase === "uncaught") {
+    reloadIfUncaughtBareThrow(error);
+  }
+}
+
+initChunkErrorReloader();
+initVisibilityVersionCheck();
+initInstallPromptCapture();
+
+hydrateRoot(
+  document,
+  <StrictMode>
+    <StartClient />
+  </StrictMode>,
+  {
+    onRecoverableError: (error, errorInfo) => reportHydrationError("recoverable", error, errorInfo),
+    onUncaughtError: (error, errorInfo) => reportHydrationError("uncaught", error, errorInfo),
+    onCaughtError: (error, errorInfo) => reportHydrationError("caught", error, errorInfo),
+  },
+);

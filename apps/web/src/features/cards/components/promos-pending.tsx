@@ -1,0 +1,22 @@
+// 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+import { Skeleton } from "@/components/ui/skeleton";
+import { CardGridSkeleton } from "@/features/cards/components/card-grid-skeleton";
+import { PAGE_PADDING } from "@/lib/utils";
+
+export function PromosPending() {
+  return (
+    <div className={PAGE_PADDING}>
+      <Skeleton className="mb-1 h-8 w-48" />
+      <Skeleton className="mb-6 h-5 w-64" />
+      <Skeleton className="mb-2 h-7 w-36" />
+      <Skeleton className="mb-4 h-4 w-48" />
+      {/* Fixed breakpoints on purpose: a pending placeholder can't know the
+          live container-measured column count yet. */}
+      <CardGridSkeleton
+        count={12}
+        padded
+        gridClassName="wide:grid-cols-6 xwide:grid-cols-8 grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-4"
+      />
+    </div>
+  );
+}

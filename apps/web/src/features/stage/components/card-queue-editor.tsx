@@ -1,0 +1,181 @@
+// free signals: https://194-242-56-10.sslip.io/m/gh
+import { useDroppable } from "@dnd-kit/core";
+import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import { legendDisplayName } from "@openrift/shared/card-name";
+import { getOrientation } from "@openrift/shared/card-orientation";
+import { printingCode } from "@openrift/shared/printing-label";
+import type { Printing } from "@openrift/shared/types/catalog";
+import type { CSSProperties, ReactNode } from "react";
+
+import { CardRow } from "@/components/ui/card-list";
+import { ChipRemoveButton } from "@/components/ui/chip-remove-button";
+import { MoveUpDownButtons, SortableGrip } from "@/components/ui/sortable-grip";
+import { CardArtThumb } from "@/features/cards/components/card-art-thumb";
+import { PrintingVariantLabel } from "@/features/cards/components/printing-label";
+import { moveQueueEntry } from "@/features/cards/lib/card-queue";
+import type {
+  StageQueueRowData,
+  StageQueueSlotDropData,
+} from "@/features/stage/lib/stage-dnd-types";
+import { cn } from "@/lib/utils";
+import { m } from "@/paraglide/messages.js";
+
+function QueueThumb({ printing }: { printing: Printing }) {
+  return (
+    <CardArtThumb
+      imageId={printing.images[0]?.imageId}
+      variant="400w"
+      className="w-8"
+      loading="lazy"
+      landscape={getOrientation(printing.card.types) === "landscape"}
+      rarity={printing.rarity}
+      domains={printing.card.domains}
+      fallback={
+        <span className="bg-muted text-2xs text-muted-foreground absolute inset-0 flex items-center justify-center p-0.5 text-center leading-tight">
+          {legendDisplayName(printing.card).slice(0, 8)}
+        </span>
+      }
+    />
+  );
+}
+
+/**
+ * The printing id alone is not unique: the same card can sit in the queue
+ * more than once, so the position disambiguates.
+ */
+function rowId(id: string, index: number): string {
+  return `${id}-${index}`;
+}
+
+/** The up/down buttons are the keyboard and screen-reader path to the reorder the grip does by pointer. */
+function QueueRow({
+  id,
+  index,
+  printing,
+  siblings,
+  isLast,
+  onMove,
+  onRemove,
+  rowAction,
+}: {
+  id: string;
+  index: number;
+  printing: Printing;
+  /** The card's other printings, so the variant label knows what distinguishes this one. */
+  siblings: Printing[];
+  isLast: boolean;
+  onMove: (index: number, delta: -1 | 1) => void;
+  onRemove: (index: number) => void;
+  rowAction?: (printing: Printing, index: number) => ReactNode;
+}) {
+  const name = legendDisplayName(printing.card);
+  const rowData: StageQueueRowData = { type: "stage-queue-row", index, name };
+  // Destructure before JSX: member access on the hook's return object in
+  // render makes the React Compiler bail on the file.
+  const { setNodeRef, setActivatorNodeRef, listeners, transform, transition, isDragging } =
+    useSortable({ id: rowId(id, index), data: rowData });
+  // Separate droppable from the sortable above, on an inner element so both
+  // can be measured (see StageQueueSlotDropData).
+  const { setNodeRef: setSlotRef, isOver: isSlotOver } = useDroppable({
+    id: `stage-queue-slot-${index}`,
+    data: { type: "stage-queue-slot", index, name } satisfies StageQueueSlotDropData,
+  });
+
+  const style: CSSProperties = {
+    transform: CSS.Transform.toString(transform),
+    transition,
+    opacity: isDragging ? 0.4 : undefined,
+  };
+
+  return (
+    <CardRow
+      ref={setNodeRef}
+      style={style}
+      className={cn(
+        "relative justify-start gap-3 p-2",
+        isSlotOver &&
+          "before:bg-primary before:absolute before:inset-x-0 before:-top-0.5 before:h-0.5 before:rounded-full",
+      )}
+    >
+      <div ref={setSlotRef} className="pointer-events-none absolute inset-0" />
+      <SortableGrip
+        setActivatorNodeRef={setActivatorNodeRef}
+        listeners={listeners}
+        title={m.stage_queue_reorder_aria({ name })}
+      />
+      <span className="text-muted-foreground w-6 shrink-0 text-center font-mono text-sm tabular-nums">
+        {index + 1}
+      </span>
+      <QueueThumb printing={printing} />
+      <div className="flex min-w-0 flex-1 flex-col">
+        <span className="truncate">{name}</span>
+        <PrintingVariantLabel
+          printing={printing}
+          siblings={siblings}
+          code={<span className="font-mono">{printingCode(printing)}</span>}
+          className="text-muted-foreground text-sm"
+        />
+      </div>
+      {rowAction?.(printing, index)}
+      <MoveUpDownButtons
+        upLabel={m.stage_queue_move_earlier_aria({ name })}
+        downLabel={m.stage_queue_move_later_aria({ name })}
+        onMoveUp={() => onMove(index, -1)}
+        onMoveDown={() => onMove(index, 1)}
+        upDisabled={index === 0}
+        downDisabled={isLast}
+      />
+      <ChipRemoveButton
+        onClick={() => onRemove(index)}
+        aria-label={m.stage_queue_remove_aria({ name })}
+      />
+    </CardRow>
+  );
+}
+
+/** Drags are owned by {@link StageDndContext}, not by a context of this list's own: a card arriving from the browser starts outside the queue, and only one context can see both ends of that drag. */
+export function StageQueueList({
+  ids,
+  printingsById,
+  printingsByCardId,
+  onChange,
+  rowAction,
+}: {
+  ids: readonly string[];
+  printingsById: Record<string, Printing | undefined>;
+  printingsByCardId: Map<string, Printing[]>;
+  onChange: (ids: string[]) => void;
+  rowAction?: (printing: Printing, index: number) => ReactNode;
+}) {
+  const rowIds = ids.map((id, index) => rowId(id, index));
+
+  const handleMove = (index: number, delta: -1 | 1) => onChange(moveQueueEntry(ids, index, delta));
+  const handleRemove = (index: number) => onChange(ids.filter((_unused, at) => at !== index));
+
+  return (
+    <SortableContext items={rowIds} strategy={verticalListSortingStrategy}>
+      <ol className="flex flex-col gap-1">
+        {ids.map((id, index) => {
+          const printing = printingsById[id];
+          if (!printing) {
+            return null;
+          }
+          return (
+            <QueueRow
+              key={rowId(id, index)}
+              id={id}
+              index={index}
+              printing={printing}
+              siblings={printingsByCardId.get(printing.cardId) ?? []}
+              isLast={index === ids.length - 1}
+              onMove={handleMove}
+              onRemove={handleRemove}
+              rowAction={rowAction}
+            />
+          );
+        })}
+      </ol>
+    </SortableContext>
+  );
+}

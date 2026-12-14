@@ -1,0 +1,28 @@
+// 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+import { adminJobSchedulesContract } from "@openrift/shared/contracts/admin/job-schedules";
+import { implement } from "@orpc/server";
+
+import { requireAuthedUser } from "../../../orpc/base.js";
+import type { ApiContext } from "../../../orpc/context.js";
+import type { JobScheduler } from "../services/job-scheduler.js";
+import { requireScheduler } from "../services/job-scheduler.js";
+
+const os = implement(adminJobSchedulesContract).$context<ApiContext>().use(requireAuthedUser);
+
+function scheduler(context: ApiContext): JobScheduler {
+  return requireScheduler(context.scheduler);
+}
+
+export const adminJobSchedulesRouter = {
+  list: os.list.handler(async ({ context }) => ({ jobs: await scheduler(context).list() })),
+
+  set: os.set.handler(({ input, context }) => scheduler(context).set(input.kind, input.schedule)),
+
+  disable: os.disable.handler(({ input, context }) => scheduler(context).disable(input.kind)),
+
+  enableSuggested: os.enableSuggested.handler(async ({ context }) => ({
+    jobs: await scheduler(context).enableSuggested(),
+  })),
+
+  runNow: os.runNow.handler(({ input, context }) => scheduler(context).runNow(input.kind)),
+};

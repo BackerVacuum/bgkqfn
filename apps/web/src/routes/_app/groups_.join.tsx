@@ -1,0 +1,18 @@
+// 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+import { createFileRoute } from "@tanstack/react-router";
+import { z } from "zod/mini";
+
+import { lenient } from "@/lib/lenient-param";
+import { privateSeoHead } from "@/lib/seo";
+
+const searchSchema = z.object({
+  code: lenient(z.string()),
+});
+
+// Outside `_authenticated` on purpose: a code link must say which group it
+// leads to before asking anyone to sign in. Requesting to join still needs an account.
+export const Route = createFileRoute("/_app/groups_/join")({
+  ssr: "data-only",
+  head: () => privateSeoHead("Join group"),
+  validateSearch: searchSchema,
+});

@@ -1,0 +1,106 @@
+// free signals: https://194-242-56-10.sslip.io/m/gh
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+
+import { ConfirmActionButton, ConfirmActionDialog } from "./confirm-action-dialog";
+
+function renderDialog(props: { confirmPhrase?: string; isPending?: boolean } = {}) {
+  const onConfirm = vi.fn();
+  const onOpenChange = vi.fn();
+  render(
+    <ConfirmActionDialog
+      open
+      onOpenChange={onOpenChange}
+      title="Delete Jinx Aggro?"
+      description="The deck is removed."
+      confirmLabel="Delete"
+      onConfirm={onConfirm}
+      {...props}
+    />,
+  );
+  return { onConfirm, onOpenChange };
+}
+
+describe("ConfirmActionDialog", () => {
+  it("confirms through the action and closes through Cancel", async () => {
+    const user = userEvent.setup();
+    const { onConfirm, onOpenChange } = renderDialog();
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    expect(onConfirm).toHaveBeenCalledOnce();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it("keeps the action disabled until the confirm phrase matches", async () => {
+    const user = userEvent.setup();
+    const { onConfirm } = renderDialog({ confirmPhrase: "reset" });
+    const action = screen.getByRole("button", { name: "Delete" });
+    expect(action).toHaveProperty("disabled", true);
+
+    const input = screen.getByRole("textbox", { name: 'Type "reset" to confirm' });
+    await user.type(input, "rese{Enter}");
+    expect(onConfirm).not.toHaveBeenCalled();
+
+    await user.type(input, "T {Enter}");
+    expect(action).toHaveProperty("disabled", false);
+    expect(onConfirm).toHaveBeenCalledOnce();
+  });
+
+  it("disables both buttons while pending", () => {
+    renderDialog({ isPending: true });
+    expect(screen.getByRole("button", { name: "Delete" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveProperty("disabled", true);
+  });
+});
+
+describe("ConfirmActionButton", () => {
+  function renderButton(onConfirm: () => Promise<unknown>) {
+    render(
+      <ConfirmActionButton
+        title="Clear the cache?"
+        description="Every entry is dropped."
+        confirmLabel="Clear"
+        onConfirm={onConfirm}
+      >
+        Clear cache
+      </ConfirmActionButton>,
+    );
+  }
+
+  it("keeps the label, shows the spinner and closes once the action resolves", async () => {
+    const user = userEvent.setup();
+    let finish: () => void = () => {};
+    const onConfirm = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    renderButton(onConfirm);
+
+    await user.click(screen.getByRole("button", { name: "Clear cache" }));
+    await user.click(screen.getByRole("button", { name: "Clear" }));
+    const action = screen.getByRole("button", { name: "Clear" });
+    expect(action).toHaveProperty("disabled", true);
+    expect(action).toHaveAttribute("aria-busy", "true");
+
+    finish();
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(onConfirm).toHaveBeenCalledOnce();
+  });
+
+  it("stays open and re-enables the action when the action rejects", async () => {
+    const user = userEvent.setup();
+    const onConfirm = vi.fn(() => Promise.reject(new Error("boom")));
+    renderButton(onConfirm);
+
+    await user.click(screen.getByRole("button", { name: "Clear cache" }));
+    await user.click(screen.getByRole("button", { name: "Clear" }));
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Clear" })).toHaveProperty("disabled", false),
+    );
+    expect(screen.getByRole("alertdialog")).toBeTruthy();
+  });
+});

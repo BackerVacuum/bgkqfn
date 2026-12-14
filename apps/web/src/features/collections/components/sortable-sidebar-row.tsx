@@ -1,0 +1,96 @@
+import { useDndContext } from "@dnd-kit/core";
+import { useSortable } from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import { GripVerticalIcon } from "lucide-react";
+import type { CSSProperties, ReactNode, TouchEvent } from "react";
+
+import { acceptsReorderDrop } from "@/features/collections/lib/collection-dnd-sensing";
+import type {
+  SidebarReorderCollectionDragData,
+  SidebarReorderListDragData,
+} from "@/features/collections/lib/dnd-types";
+import { cn } from "@/lib/utils";
+import { m } from "@/paraglide/messages.js";
+
+// On desktop the grip covers the icon and only appears on row hover; on touch
+// (below `md`) there's no hover, so both the icon and the grip show.
+export const SIDEBAR_ROW_ICON_CLASS = "transition-opacity md:group-hover/menu-item:opacity-0";
+
+interface SortableSidebarRowProps {
+  id: string;
+  data: SidebarReorderCollectionDragData | SidebarReorderListDragData;
+  /** The row's icon must carry `SIDEBAR_ROW_ICON_CLASS` for the injected handle's hover swap to work. */
+  children: (handle: ReactNode) => ReactNode;
+}
+
+/**
+ * The drop side is disabled unless the active drag reorders this row's section,
+ * so card drops reach the row's Droppable wrapper.
+ */
+export function SortableSidebarRow({ id, data, children }: SortableSidebarRowProps) {
+  const { active } = useDndContext();
+  const acceptsActive = acceptsReorderDrop(data, active?.data.current);
+
+  // Destructure into locals: the React Compiler treats member access on the
+  // hook's return object as a ref read during render and bails.
+  const {
+    setNodeRef,
+    setActivatorNodeRef,
+    listeners,
+    attributes,
+    transform,
+    transition,
+    isDragging,
+  } = useSortable({
+    id,
+    data,
+    disabled: { droppable: !acceptsActive, draggable: false },
+  });
+
+  const style: CSSProperties = {
+    transform: CSS.Transform.toString(transform),
+    transition,
+    opacity: isDragging ? 0.3 : undefined,
+  };
+
+  /**
+   * Keeps the context menu's long-press timer from starting: a touch drag off the grip looks
+   * exactly like its long-press trigger.
+   */
+  const stopTouchStart = (event: TouchEvent) => event.stopPropagation();
+
+  const handle = (
+    // oxlint-disable-next-line react/forbid-elements -- dnd-kit drag activator with bespoke reveal/positioning
+    <button
+      ref={setActivatorNodeRef}
+      {...attributes}
+      {...listeners}
+      onTouchStart={stopTouchStart}
+      aria-label={m.collections_reorder_aria({ label: data.label })}
+      type="button"
+      className={cn(
+        "absolute top-1.5 right-1 flex aspect-square w-5 items-center justify-center rounded-md outline-hidden md:right-auto md:left-1.5",
+        "cursor-grab transition-opacity active:cursor-grabbing",
+        // Without this, the sidebar's default touch-action starts panning on
+        // the first move and the resulting pointercancel aborts the drag.
+        "touch-none",
+        "text-sidebar-foreground group-hover/menu-item:text-sidebar-accent-foreground peer-data-active/menu-button:text-sidebar-accent-foreground",
+        "focus-visible:opacity-100 md:opacity-0 md:group-hover/menu-item:opacity-100",
+        // Click-through while hidden on desktop, so clicking the icon still follows the row link.
+        "md:pointer-events-none md:group-hover/menu-item:pointer-events-auto",
+        "after:absolute after:-inset-2 md:after:hidden",
+        "focus-visible:ring-sidebar-ring focus-visible:ring-2",
+        "group-data-[collapsible=icon]:hidden",
+        "[&>svg]:size-4 [&>svg]:shrink-0",
+      )}
+    >
+      <GripVerticalIcon />
+    </button>
+  );
+
+  return (
+    <div ref={setNodeRef} style={style}>
+      {children(handle)}
+    </div>
+  );
+}

@@ -1,0 +1,253 @@
+// free signals: https://194-242-56-10.sslip.io/m/gh
+import type {
+  JobScheduleView,
+  ScheduledJobKind,
+} from "@openrift/shared/contracts/admin/job-schedules";
+import { ERROR_CODES } from "@openrift/shared/error-codes";
+import type { Logger } from "@openrift/shared/logger";
+import { errorMessage } from "@openrift/shared/strings";
+import { Cron } from "croner";
+
+import type { Repos } from "../../../deps.js";
+import { AppError, badRequest } from "../../../errors.js";
+import type { JobScheduleMeta } from "../lib/job-schedule-presenters.js";
+import { toJobScheduleView } from "../lib/job-schedule-presenters.js";
+import { runJob, runJobAsync } from "./run-job.js";
+
+interface JobDefinition<T> extends JobScheduleMeta {
+  skipCronTick?: () => Promise<string | null>;
+  execute: (runId: string) => Promise<T>;
+  // oxlint-disable-next-line typescript/method-signature-style -- a bivariant `result` lets every JobDefinition<T> fit AnyJobDefinition
+  summarize?(result: T): unknown;
+  // oxlint-disable-next-line typescript/method-signature-style -- same as summarize
+  classifyNoop?(result: T): boolean;
+  log: Logger;
+}
+
+export type AnyJobDefinition = JobDefinition<unknown>;
+
+export interface JobSpec<T> extends JobScheduleMeta {
+  skipCronTick?: (log: Logger) => Promise<string | null>;
+  execute: (runId: string, log: Logger) => Promise<T>;
+  /** Defaults to storing the result as returned; `false` stores no result. */
+  summarize?: ((result: T) => unknown) | false;
+  classifyNoop?: (result: T) => boolean;
+}
+
+/**
+ * Erases a definition's result type so mixed definitions fit one array, while
+ * still checking `summarize` and `classifyNoop` against what `execute` returns.
+ */
+export function defineJob<T>(rootLog: Logger, spec: JobSpec<T>): AnyJobDefinition {
+  const { execute, summarize, skipCronTick, ...meta } = spec;
+  const log = rootLog.child({ service: spec.kind });
+  const definition: JobDefinition<T> = {
+    ...meta,
+    log,
+    skipCronTick: skipCronTick && (() => skipCronTick(log)),
+    execute: (runId) => execute(runId, log),
+    summarize: summarize === false ? undefined : (summarize ?? ((result) => result)),
+  };
+  return definition;
+}
+
+export interface JobScheduler {
+  start: () => Promise<void>;
+  list: () => Promise<JobScheduleView[]>;
+  set: (kind: ScheduledJobKind, schedule: string) => Promise<JobScheduleView>;
+  disable: (kind: ScheduledJobKind) => Promise<JobScheduleView>;
+  enableSuggested: () => Promise<JobScheduleView[]>;
+  runNow: (
+    kind: ScheduledJobKind,
+  ) => Promise<{ runId: string; status: "running" | "already_running" }>;
+  isEnabled: (kind: ScheduledJobKind) => boolean;
+  stop: () => void;
+}
+
+interface JobSchedulerDeps {
+  repos: Pick<Repos, "jobSchedules" | "jobRuns">;
+  definitions: AnyJobDefinition[];
+  log: Logger;
+}
+
+export function requireScheduler(scheduler: JobScheduler | null): JobScheduler {
+  if (scheduler === null) {
+    throw new AppError(503, ERROR_CODES.SERVICE_UNAVAILABLE, "The job scheduler is not running");
+  }
+  return scheduler;
+}
+
+/**
+ * Owns the croner timers for the scheduled jobs and the `job_schedules` rows
+ * that decide which of them exist. A job with no row does not run at all.
+ */
+export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
+  const { repos, definitions, log } = deps;
+  const byKind = new Map(definitions.map((definition) => [definition.kind, definition]));
+  const crons = new Map<ScheduledJobKind, Cron>();
+
+  function requireDefinition(kind: ScheduledJobKind): AnyJobDefinition {
+    const definition = byKind.get(kind);
+    if (definition === undefined) {
+      throw badRequest(`Unknown job "${kind}"`);
+    }
+    return definition;
+  }
+
+  function requireAvailable(kind: ScheduledJobKind): AnyJobDefinition {
+    const definition = requireDefinition(kind);
+    if (definition.unavailableReason !== undefined) {
+      throw badRequest(definition.unavailableReason);
+    }
+    return definition;
+  }
+
+  async function tick(definition: AnyJobDefinition): Promise<void> {
+    if (definition.skipCronTick) {
+      const reason = await definition.skipCronTick();
+      if (reason !== null) {
+        definition.log.info({ kind: definition.kind }, reason);
+        return;
+      }
+    }
+    await runJob({ repos, log: definition.log }, definition.kind, "cron", definition.execute, {
+      summarize: definition.summarize,
+      classifyNoop: definition.classifyNoop,
+    });
+  }
+
+  function register(definition: AnyJobDefinition, schedule: string): void {
+    crons.get(definition.kind)?.stop();
+    const cron = new Cron(
+      schedule,
+      {
+        protect: true,
+        timezone: "UTC",
+        catch: (error) => {
+          definition.log.error({ err: error, kind: definition.kind }, "Cron tick failed");
+        },
+      },
+      async () => {
+        await tick(definition);
+      },
+    );
+    crons.set(definition.kind, cron);
+  }
+
+  function assertValidSchedule(schedule: string): void {
+    try {
+      new Cron(schedule, { paused: true }).stop();
+    } catch (error) {
+      throw badRequest(`Invalid cron expression: ${errorMessage(error)}`);
+    }
+  }
+
+  async function viewsFor(kinds: AnyJobDefinition[]): Promise<JobScheduleView[]> {
+    const [rows, latestRuns] = await Promise.all([
+      repos.jobSchedules.listAll(),
+      repos.jobRuns.getLatestPerKind(),
+    ]);
+    const rowsByKind = new Map(rows.map((row) => [row.kind, row]));
+    return kinds.map((definition) =>
+      toJobScheduleView({
+        meta: definition,
+        row: rowsByKind.get(definition.kind) ?? null,
+        lastRun: latestRuns[definition.kind],
+        nextRun: crons.get(definition.kind)?.nextRun() ?? null,
+      }),
+    );
+  }
+
+  async function viewFor(definition: AnyJobDefinition): Promise<JobScheduleView> {
+    const [view] = await viewsFor([definition]);
+    if (!view) {
+      throw new Error(`No schedule view built for job ${definition.kind}`);
+    }
+    return view;
+  }
+
+  async function set(kind: ScheduledJobKind, schedule: string): Promise<JobScheduleView> {
+    const definition = requireAvailable(kind);
+    const expression = schedule.trim();
+    assertValidSchedule(expression);
+    await repos.jobSchedules.upsert(kind, expression);
+    register(definition, expression);
+    definition.log.info({ kind, schedule: expression }, "Job schedule set");
+    return await viewFor(definition);
+  }
+
+  return {
+    async start() {
+      const rows = await repos.jobSchedules.listAll();
+      for (const row of rows) {
+        const definition = byKind.get(row.kind as ScheduledJobKind);
+        if (definition === undefined) {
+          log.warn({ kind: row.kind }, "Stored schedule for an unknown job, ignoring");
+          continue;
+        }
+        if (definition.unavailableReason !== undefined) {
+          log.warn(
+            { kind: row.kind, reason: definition.unavailableReason },
+            "Job is unavailable, not registering its schedule",
+          );
+          continue;
+        }
+        try {
+          register(definition, row.schedule);
+          log.info({ kind: row.kind, schedule: row.schedule }, "Job registered");
+        } catch (error) {
+          log.warn(
+            { err: error, kind: row.kind, schedule: row.schedule },
+            "Invalid stored cron expression, job not registered",
+          );
+        }
+      }
+    },
+
+    list() {
+      return viewsFor(definitions);
+    },
+
+    set,
+
+    async disable(kind) {
+      const definition = requireDefinition(kind);
+      await repos.jobSchedules.remove(kind);
+      crons.get(kind)?.stop();
+      crons.delete(kind);
+      definition.log.info({ kind }, "Job schedule removed");
+      return await viewFor(definition);
+    },
+
+    async enableSuggested() {
+      const rows = await repos.jobSchedules.listAll();
+      const stored = new Set(rows.map((row) => row.kind));
+      for (const definition of definitions) {
+        if (definition.unavailableReason !== undefined || stored.has(definition.kind)) {
+          continue;
+        }
+        await set(definition.kind, definition.suggestedSchedule);
+      }
+      return await viewsFor(definitions);
+    },
+
+    async runNow(kind) {
+      const definition = requireAvailable(kind);
+      return await runJobAsync({ repos, log: definition.log }, kind, "admin", definition.execute, {
+        summarize: definition.summarize,
+        classifyNoop: definition.classifyNoop,
+      });
+    },
+
+    isEnabled(kind) {
+      return crons.has(kind);
+    },
+
+    stop() {
+      for (const cron of crons.values()) {
+        cron.stop();
+      }
+      crons.clear();
+    },
+  };
+}

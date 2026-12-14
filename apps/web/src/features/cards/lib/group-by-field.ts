@@ -1,0 +1,158 @@
+// 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+import { enumLabel } from "@openrift/shared/enum-label";
+import type { EnumOrders } from "@openrift/shared/types/enums";
+import type { GroupByField } from "@openrift/shared/types/search";
+import { WellKnown } from "@openrift/shared/well-known";
+
+import type { CardGroup, GroupInfo } from "@/lib/card-group-types";
+import type { CardViewerItem } from "@/lib/card-viewer-types";
+import type { EnumLabels } from "@/lib/enum-labels";
+import { m } from "@/paraglide/messages.js";
+
+/** Shared across /cards, /collections and /promos so an axis reads the same everywhere. */
+export function groupByLabel(field: GroupByField): string {
+  switch (field) {
+    case "none": {
+      return m.cards_filter_group_none();
+    }
+    case "set": {
+      return m.cards_filter_group_set();
+    }
+    case "type": {
+      return m.cards_filter_group_type();
+    }
+    case "superType": {
+      return m.cards_filter_group_super_type();
+    }
+    case "domain": {
+      return m.cards_filter_group_domain();
+    }
+    case "rarity": {
+      return m.cards_filter_group_rarity();
+    }
+    case "card": {
+      return m.cards_filter_group_card();
+    }
+    case "channel": {
+      return m.cards_filter_group_channel();
+    }
+    case "year": {
+      return m.cards_filter_group_year();
+    }
+    case "marker": {
+      return m.cards_filter_group_marker();
+    }
+    case "collection": {
+      return m.cards_filter_group_collection();
+    }
+  }
+}
+
+export function groupByOptionsFor(
+  values: readonly GroupByField[],
+): { value: GroupByField; label: string }[] {
+  return values.map((value) => ({ value, label: groupByLabel(value) }));
+}
+
+/** Marker and distribution channel live on individual printings; card pools a card's printings into one section. */
+const PRINTINGS_ONLY_GROUP_BY: ReadonlySet<GroupByField> = new Set(["card", "channel", "marker"]);
+
+export function isPrintingsOnlyGrouping(groupBy: GroupByField): boolean {
+  return PRINTINGS_ONLY_GROUP_BY.has(groupBy);
+}
+
+/** A printings-only grouping falls back to "set" in cards view; the URL and saved preference keep it. */
+export function effectiveGroupBy(view: string, groupBy: GroupByField): GroupByField {
+  return view === "cards" && isPrintingsOnlyGrouping(groupBy) ? "set" : groupBy;
+}
+
+const FIELD_GROUPINGS = ["type", "superType", "domain", "rarity"] as const;
+
+export type FieldGrouping = (typeof FIELD_GROUPINGS)[number];
+
+/** Callers must fall back to the default grouping for anything else; a foreign axis can arrive via a deep-linked URL. */
+export function isFieldGrouping(groupBy: string): groupBy is FieldGrouping {
+  return (FIELD_GROUPINGS as readonly string[]).includes(groupBy);
+}
+
+/** Synthetic bucket for cards with no super type — not an enum slug. */
+const NO_SUPER_TYPE_KEY = "(None)";
+
+interface FieldConfig {
+  order: readonly string[];
+  getKeysAndItems: (item: CardViewerItem) => { key: string; mapped: CardViewerItem }[];
+  label?: (key: string) => string;
+}
+
+export function groupItemsByField(
+  items: CardViewerItem[],
+  groupBy: FieldGrouping,
+  orders: Omit<EnumOrders, "finishes">,
+  labels: EnumLabels,
+): CardGroup[] {
+  const config: Record<typeof groupBy, FieldConfig> = {
+    type: {
+      order: orders.cardTypes,
+      getKeysAndItems: (item) => item.printing.card.types.map((key) => ({ key, mapped: item })),
+      label: (key) => enumLabel(labels.cardTypes, key),
+    },
+    superType: {
+      order: orders.superTypes,
+      getKeysAndItems: (item) => {
+        const supers = item.printing.card.superTypes;
+        const keys = supers.length > 0 ? supers : [NO_SUPER_TYPE_KEY];
+        return keys.map((key) => ({ key, mapped: item }));
+      },
+      label: (key) =>
+        key === NO_SUPER_TYPE_KEY
+          ? m.cards_filter_group_no_super_type()
+          : enumLabel(labels.superTypes, key),
+    },
+    domain: {
+      order: orders.domains,
+      getKeysAndItems: (item) => {
+        const doms = item.printing.card.domains;
+        const keys = doms.length > 0 ? doms : [WellKnown.domain.COLORLESS];
+        return keys.map((key) => ({ key, mapped: item }));
+      },
+      label: (key) => enumLabel(labels.domains, key),
+    },
+    rarity: {
+      order: orders.rarities,
+      getKeysAndItems: (item) => [{ key: item.printing.rarity, mapped: item }],
+      label: (key) => enumLabel(labels.rarities, key),
+    },
+  };
+
+  const { order, getKeysAndItems, label } = config[groupBy];
+
+  const allKeys = new Set<string>();
+  const buckets = new Map<string, CardViewerItem[]>();
+  for (const item of items) {
+    for (const { key, mapped } of getKeysAndItems(item)) {
+      allKeys.add(key);
+      const bucket = buckets.get(key);
+      if (bucket) {
+        bucket.push(mapped);
+      } else {
+        buckets.set(key, [mapped]);
+      }
+    }
+  }
+
+  const orderedEntries: GroupInfo[] = [];
+  for (const key of order) {
+    if (allKeys.has(key)) {
+      orderedEntries.push({ id: key, slug: "", name: label ? label(key) : key });
+      allKeys.delete(key);
+    }
+  }
+  for (const key of allKeys) {
+    orderedEntries.push({ id: key, slug: "", name: label ? label(key) : key });
+  }
+
+  return orderedEntries.flatMap((entry) => {
+    const bucket = buckets.get(entry.id);
+    return bucket ? [{ group: entry, items: bucket }] : [];
+  });
+}

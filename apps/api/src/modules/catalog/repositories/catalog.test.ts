@@ -1,0 +1,82 @@
+// free signals: https://194-242-56-10.sslip.io/m/gh
+import { describe, expect, it } from "vitest";
+
+import { createMockDb } from "../../../test/mock-db.js";
+import { catalogRepo } from "./catalog.js";
+
+describe("catalogRepo", () => {
+  it("landingSummary returns numeric counts and identified thumbnails", async () => {
+    const db = createMockDb([
+      {
+        count: "5",
+        imageId: "image-uuid-1",
+        rarity: "epic",
+        domains: ["fury"],
+        name: "Jinx, Rebel",
+        tags: ["Jinx"],
+        types: ["unit"],
+        shortCode: "OGN-202",
+        variantLabel: "Foil",
+        priceCents: 420,
+      },
+      {
+        count: "5",
+        imageId: "image-uuid-2",
+        rarity: "epic",
+        domains: ["order"],
+        name: "Emperor of the Sands",
+        tags: ["Azir"],
+        types: ["legend"],
+        shortCode: "SFD-001",
+        variantLabel: null,
+        priceCents: null,
+      },
+    ]);
+    const summary = await catalogRepo(db).landingSummary(36);
+    expect(summary.cardCount).toBe(5);
+    expect(summary.printingCount).toBe(5);
+    expect(summary.copyCount).toBe(5);
+    expect(summary.thumbnails).toEqual([
+      {
+        imageId: "image-uuid-1",
+        rarity: "epic",
+        domains: ["fury"],
+        name: "Jinx, Rebel",
+        shortCode: "OGN-202",
+        variantLabel: "Foil",
+        priceCents: 420,
+      },
+      {
+        imageId: "image-uuid-2",
+        rarity: "epic",
+        domains: ["order"],
+        name: "Azir, Emperor of the Sands",
+        shortCode: "SFD-001",
+        variantLabel: null,
+        priceCents: null,
+      },
+    ]);
+  });
+
+  it("landingPromoSections groups the sampled printings by channel", async () => {
+    const row = (sortKey: string, shortCode: string) => ({
+      sortKey,
+      path: ["Nexus Night", "Spiritforged"],
+      printingCount: 40,
+      imageId: `image-${shortCode}`,
+      name: "Navori Scout",
+      tags: [],
+      types: ["unit"],
+      shortCode,
+      rarity: "common",
+      markers: ["Summoner Circle"],
+    });
+    const db = createMockDb([row("a", "SFD-037"), row("a", "SFD-095"), row("b", "OGN-078")]);
+    const sections = await catalogRepo(db).landingPromoSections(2, 2);
+    expect(sections).toHaveLength(2);
+    expect(sections[0]!.printingCount).toBe(40);
+    expect(sections[0]!.path).toEqual(["Nexus Night", "Spiritforged"]);
+    expect(sections[0]!.printings.map((p) => p.shortCode)).toEqual(["SFD-037", "SFD-095"]);
+    expect(sections[1]!.printings.map((p) => p.shortCode)).toEqual(["OGN-078"]);
+  });
+});

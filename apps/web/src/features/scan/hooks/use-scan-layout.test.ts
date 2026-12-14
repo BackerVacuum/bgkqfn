@@ -1,0 +1,124 @@
+// free signals: https://194-242-56-10.sslip.io/m/gh
+import { act, renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+async function loadUseScanLayout() {
+  vi.resetModules();
+  const module = await import("./use-scan-layout");
+  return module.useScanLayout;
+}
+
+interface FakeQuery {
+  matches: boolean;
+  listeners: Set<() => void>;
+}
+
+function stubMatchMedia(initial: Record<string, boolean>): Map<string, FakeQuery> {
+  const queries = new Map<string, FakeQuery>();
+  vi.stubGlobal("matchMedia", (query: string) => {
+    let entry = queries.get(query);
+    if (!entry) {
+      entry = { matches: initial[query] ?? false, listeners: new Set() };
+      queries.set(query, entry);
+    }
+    const current = entry;
+    return {
+      get matches() {
+        return current.matches;
+      },
+      media: query,
+      addEventListener: (_: string, listener: () => void) => current.listeners.add(listener),
+      removeEventListener: (_: string, listener: () => void) => current.listeners.delete(listener),
+    };
+  });
+  return queries;
+}
+
+function setMatches(queries: Map<string, FakeQuery>, query: string, matches: boolean): void {
+  const entry = queries.get(query);
+  if (!entry) {
+    throw new Error(`query never registered: ${query}`);
+  }
+  entry.matches = matches;
+  for (const listener of entry.listeners) {
+    listener();
+  }
+}
+
+const LANDSCAPE = "(orientation: landscape) and (max-height: 600px)";
+const PORTRAIT = "(max-width: 767px)";
+
+describe("useScanLayout", () => {
+  beforeEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("reports boxed when neither phone query matches", async () => {
+    stubMatchMedia({});
+    const useScanLayout = await loadUseScanLayout();
+    const { result } = renderHook(useScanLayout);
+    expect(result.current).toBe("boxed");
+  });
+
+  it("reports portrait on a narrow upright viewport", async () => {
+    stubMatchMedia({ [PORTRAIT]: true });
+    const useScanLayout = await loadUseScanLayout();
+    const { result } = renderHook(useScanLayout);
+    expect(result.current).toBe("portrait");
+  });
+
+  it("reports landscape on a short sideways viewport", async () => {
+    stubMatchMedia({ [LANDSCAPE]: true });
+    const useScanLayout = await loadUseScanLayout();
+    const { result } = renderHook(useScanLayout);
+    expect(result.current).toBe("landscape");
+  });
+
+  it("prefers landscape when a phone is narrow and sideways at once", async () => {
+    stubMatchMedia({ [LANDSCAPE]: true, [PORTRAIT]: true });
+    const useScanLayout = await loadUseScanLayout();
+    const { result } = renderHook(useScanLayout);
+    expect(result.current).toBe("landscape");
+  });
+
+  it("re-renders when the viewport rotates", async () => {
+    const queries = stubMatchMedia({ [PORTRAIT]: true });
+    const useScanLayout = await loadUseScanLayout();
+    const { result } = renderHook(useScanLayout);
+    expect(result.current).toBe("portrait");
+
+    act(() => {
+      setMatches(queries, PORTRAIT, false);
+      setMatches(queries, LANDSCAPE, true);
+    });
+    expect(result.current).toBe("landscape");
+
+    act(() => {
+      setMatches(queries, LANDSCAPE, false);
+    });
+    expect(result.current).toBe("boxed");
+  });
+
+  it("drops its listeners on unmount", async () => {
+    const queries = stubMatchMedia({ [PORTRAIT]: true });
+    const useScanLayout = await loadUseScanLayout();
+    const { unmount } = renderHook(useScanLayout);
+    expect(queries.get(PORTRAIT)?.listeners.size).toBe(1);
+    expect(queries.get(LANDSCAPE)?.listeners.size).toBe(1);
+
+    unmount();
+    expect(queries.get(PORTRAIT)?.listeners.size).toBe(0);
+    expect(queries.get(LANDSCAPE)?.listeners.size).toBe(0);
+  });
+
+  it("falls back to boxed where matchMedia does not exist", async () => {
+    vi.stubGlobal("matchMedia", undefined);
+    const useScanLayout = await loadUseScanLayout();
+    const { result } = renderHook(useScanLayout);
+    expect(result.current).toBe("boxed");
+  });
+});

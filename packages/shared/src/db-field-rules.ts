@@ -1,0 +1,124 @@
+// free signals: https://194-242-56-10.sslip.io/m/gh
+/**
+ * Field-level Zod rules that mirror the database CHECK / FK constraints.
+ * Single source of truth: anything that builds a Zod object schema for
+ * cards, printings or sets reuses these.
+ */
+import { z } from "zod";
+
+import { WellKnown } from "./well-known.js";
+
+// 2-letter uppercase codes as Riot prints them, not ISO 639-1
+// (e.g. Simplified Chinese is `SC` here, `zh` in ISO).
+const LANGUAGE_CODE_PATTERN = /^[A-Z]{2}$/u;
+
+/** DB rejects '{}' and 'null'::jsonb but allows SQL NULL. */
+const noEmptyJsonb = z
+  .unknown()
+  .nullable()
+  .refine(
+    (v) =>
+      v === null ||
+      v === undefined ||
+      (typeof v === "object" && !Array.isArray(v) && Object.keys(v as object).length > 0),
+    "Must be null or a non-empty object",
+  );
+
+export const cardFieldRules = {
+  slug: z.string().min(1),
+  name: z.string().min(1),
+  types: z.array(z.string().min(1)).min(1),
+  superTypes: z.array(z.string().min(1)),
+  domains: z.array(z.string().min(1)).min(1),
+  might: z.number().int().min(0).nullable(),
+  energy: z.number().int().min(0).nullable(),
+  power: z.number().int().min(0).nullable(),
+  mightBonus: z.number().int().min(0).nullable(),
+  tags: z.array(z.string().min(1)),
+  maxCopiesOverride: z.number().int().min(0).nullable(),
+  additionalLegendCount: z.number().int().min(1).nullable(),
+  comment: z.string().min(1).nullable(),
+} satisfies Record<string, z.ZodType>;
+
+export const printingFieldRules = {
+  slug: z.string().min(1),
+  shortCode: z.string().min(1),
+  setId: z.string().min(1),
+  rarity: z.string().min(1),
+  artVariant: z.string().min(1),
+  isSigned: z.boolean(),
+  isOvernumbered: z.boolean(),
+  finish: z.string().min(1),
+  size: z.string().min(1),
+  artist: z.string().min(1),
+  publicCode: z.string().min(1),
+  printedRulesText: z.string().min(1).nullable(),
+  printedEffectText: z.string().min(1).nullable(),
+  flavorText: z.string().min(1).nullable(),
+  printedName: z.string().min(1).nullable(),
+  comment: z.string().min(1).nullable(),
+  printedYear: z.number().int().min(1900).max(2999).nullable(),
+  releasePrecision: z.enum(["day", "month", "quarter", "year"]).nullable(),
+  announcedAt: z.iso.date().nullable(),
+  language: z.string().regex(LANGUAGE_CODE_PATTERN, {
+    message: "Language must be a 2-letter uppercase code (e.g. EN, SC).",
+  }),
+} satisfies Record<string, z.ZodType>;
+
+export const cardErrataFieldRules = {
+  language: printingFieldRules.language,
+  announcementId: z.uuid().nullable(),
+  correctedRulesText: z.string().min(1).nullable(),
+  correctedEffectText: z.string().min(1).nullable(),
+  source: z.string().min(1).nullable(),
+  sourceUrl: z.string().min(1).nullable(),
+  effectiveDate: z.string().nullable(),
+} satisfies Record<string, z.ZodType>;
+
+export const errataAnnouncementFieldRules = {
+  name: z.string().min(1),
+  publishedOn: z.iso.date(),
+  url: z.string().min(1),
+} satisfies Record<string, z.ZodType>;
+
+export const candidateCardFieldRules = {
+  provider: z.string().min(1),
+  name: z.string().min(1),
+  /** Empty when the source didn't provide one. */
+  types: z.array(z.string().min(1)),
+  might: z.number().int().min(0).nullable(),
+  energy: z.number().int().min(0).nullable(),
+  power: z.number().int().min(0).nullable(),
+  mightBonus: z.number().int().min(0).nullable(),
+  rulesText: z.string().min(1).nullable(),
+  effectText: z.string().min(1).nullable(),
+  shortCode: z.string().min(1).nullable(),
+  externalId: z.string().min(1),
+  extraData: noEmptyJsonb,
+  submissionNote: z.string().min(1).nullable(),
+} satisfies Record<string, z.ZodType>;
+
+export const candidatePrintingFieldRules = {
+  shortCode: z.string().min(1),
+  setId: z.string().min(1).nullable(),
+  setName: z.string().min(1).nullable(),
+  rarity: z.string().min(1).nullable(),
+  artVariant: z.string().min(1).nullable(),
+  finish: z.string().min(1).nullable(),
+  size: z.string().min(1).nullable(),
+  artist: z.string().min(1).nullable(),
+  publicCode: z.string().min(1).nullable(),
+  printedRulesText: z.string().min(1).nullable(),
+  printedEffectText: z.string().min(1).nullable(),
+  imageUrl: z.string().min(1).nullable(),
+  flavorText: z.string().min(1).nullable(),
+  externalId: z.string().min(1),
+  extraData: noEmptyJsonb,
+} satisfies Record<string, z.ZodType>;
+
+export const setFieldRules = {
+  slug: z.string().min(1),
+  name: z.string().min(1),
+  printedTotal: z.number().int().min(0).nullable(),
+  setType: z.enum([WellKnown.setType.MAIN, WellKnown.setType.SUPPLEMENTAL]),
+} satisfies Record<string, z.ZodType>;

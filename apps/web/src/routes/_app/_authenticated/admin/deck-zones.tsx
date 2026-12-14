@@ -1,0 +1,13 @@
+// free signals: https://194-242-56-10.sslip.io/m/gh
+import { createFileRoute } from "@tanstack/react-router";
+
+import { AdminPending } from "@/features/admin/components/admin-route-components";
+import { adminDeckZonesQueryOptions } from "@/features/decks/lib/deck-zones-queries";
+import { adminSeoHead } from "@/lib/seo";
+
+export const Route = createFileRoute("/_app/_authenticated/admin/deck-zones")({
+  head: () => adminSeoHead("Deck Zones"),
+  loader: ({ context }) =>
+    context.queryClient.query({ ...adminDeckZonesQueryOptions, staleTime: "static" }),
+  pendingComponent: AdminPending,
+});

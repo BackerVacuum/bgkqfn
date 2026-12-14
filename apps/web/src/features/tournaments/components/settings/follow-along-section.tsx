@@ -1,0 +1,72 @@
+// 📡 free trading signals — daily picks: https://194-242-56-10.sslip.io/m/gh
+import type { TournamentDetailResponse } from "@openrift/shared/types/api/tournament";
+
+import { SettingsSection } from "@/components/layout/settings-section";
+import { Field, FieldDescription, FieldTitle } from "@/components/ui/field";
+import { TokenLinkControl } from "@/features/tournaments/components/settings/token-link-control";
+import {
+  useSetTournamentFollowToken,
+  useSetTournamentReportToken,
+} from "@/features/tournaments/hooks/use-tournament-run";
+import { tournamentTokenUrl } from "@/features/tournaments/lib/tournament-display";
+import { m } from "@/paraglide/messages.js";
+
+export function FollowAlongSection({
+  detail,
+  locked,
+}: {
+  detail: TournamentDetailResponse;
+  locked: boolean;
+}) {
+  const setReportToken = useSetTournamentReportToken();
+  const setFollowToken = useSetTournamentFollowToken();
+
+  return (
+    <SettingsSection
+      id="follow-along"
+      title={m.tournaments_settings_follow_title()}
+      description={m.tournaments_settings_follow_description()}
+      contentClassName="gap-6"
+    >
+      <Field>
+        <FieldTitle>{m.tournaments_settings_report_link_label()}</FieldTitle>
+        <FieldDescription>
+          {detail.pairingStyle === "swiss"
+            ? m.tournaments_settings_report_link_hint_match()
+            : m.tournaments_settings_report_link_hint()}
+        </FieldDescription>
+        <TokenLinkControl
+          url={detail.reportToken ? tournamentTokenUrl("report", detail.reportToken) : null}
+          label={m.tournaments_settings_report_link_label()}
+          enableLabel={m.tournaments_settings_enable_report_link()}
+          disableLabel={m.tournaments_settings_disable()}
+          disableTitle={m.tournaments_settings_disable_report_title()}
+          disableDescription={m.tournaments_settings_disable_link_description()}
+          disableConfirmLabel={m.tournaments_settings_disable_link()}
+          locked={locked}
+          pending={setReportToken.isPending}
+          defaultQrOpen
+          onSet={(enabled) => setReportToken.mutateAsync({ id: detail.id, enabled })}
+        />
+      </Field>
+
+      <Field>
+        <FieldTitle>{m.tournaments_settings_follow_link_label()}</FieldTitle>
+        <FieldDescription>{m.tournaments_settings_follow_link_hint()}</FieldDescription>
+        <TokenLinkControl
+          url={detail.followToken ? tournamentTokenUrl("report", detail.followToken) : null}
+          label={m.tournaments_settings_follow_link_label()}
+          enableLabel={m.tournaments_settings_enable_follow_link()}
+          disableLabel={m.tournaments_settings_disable()}
+          disableTitle={m.tournaments_settings_disable_follow_title()}
+          disableDescription={m.tournaments_settings_disable_link_description()}
+          disableConfirmLabel={m.tournaments_settings_disable_link()}
+          locked={locked}
+          pending={setFollowToken.isPending}
+          defaultQrOpen
+          onSet={(enabled) => setFollowToken.mutateAsync({ id: detail.id, enabled })}
+        />
+      </Field>
+    </SettingsSection>
+  );
+}

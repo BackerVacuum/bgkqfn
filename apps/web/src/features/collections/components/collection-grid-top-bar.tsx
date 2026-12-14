@@ -1,0 +1,100 @@
+// free signals: https://194-242-56-10.sslip.io/m/gh
+import type { CollectionResponse } from "@openrift/shared/types/api/collection";
+import type { Marketplace } from "@openrift/shared/types/pricing";
+
+import { CollectionTopBar } from "@/features/collections/components/collection-top-bar";
+import { aggregatePersonalCollectionValue } from "@/features/collections/lib/collection-value";
+import { useCollectionOverlayStore } from "@/features/collections/stores/collection-overlay-store";
+import { formatterForMarketplace } from "@/lib/format";
+import { m } from "@/paraglide/messages.js";
+import { useCommandPaletteStore } from "@/stores/command-palette-store";
+
+function countLabelFor(view: "cards" | "printings" | "copies", count: number): string {
+  if (view === "copies") {
+    return m.common_copies({ count });
+  }
+  return view === "printings" ? m.common_printings({ count }) : m.common_cards({ count });
+}
+
+interface CollectionGridTopBarProps {
+  title: string;
+  collections: CollectionResponse[];
+  currentCollection: CollectionResponse | undefined;
+  mode: "browse" | "select";
+  view: "cards" | "printings" | "copies";
+  cardCount: number;
+  favoriteMarketplace: Marketplace;
+  addTarget: string | undefined;
+  isEmpty: boolean;
+  hasCards: boolean;
+  selectableCopyIds: string[];
+  selectedCount: number;
+  onToggleSidebar: () => void;
+  onSelectAll: () => void;
+  onEnterSelect: () => void;
+  onExitSelect: () => void;
+}
+
+export function CollectionGridTopBar({
+  title,
+  collections,
+  currentCollection,
+  mode,
+  view,
+  cardCount,
+  favoriteMarketplace,
+  addTarget,
+  isEmpty,
+  hasCards,
+  selectableCopyIds,
+  selectedCount,
+  onToggleSidebar,
+  onSelectAll,
+  onEnterSelect,
+  onExitSelect,
+}: CollectionGridTopBarProps) {
+  const formatValue = formatterForMarketplace(favoriteMarketplace);
+  // Excludes shared group collections: their copies are communal, not the
+  // viewer's own.
+  const aggregate = aggregatePersonalCollectionValue(collections);
+  const valueCents = currentCollection ? currentCollection.totalValueCents : aggregate.valueCents;
+  const unpricedCount = currentCollection
+    ? currentCollection.unpricedCopyCount
+    : aggregate.unpricedCount;
+
+  const canAdminCollection = Boolean(currentCollection?.viewerCanAdmin);
+  const canDeleteCollection = Boolean(
+    currentCollection && !currentCollection.isInbox && canAdminCollection,
+  );
+
+  return (
+    <CollectionTopBar
+      title={title}
+      homeDecks={currentCollection?.homeDecks ?? []}
+      onToggleSidebar={onToggleSidebar}
+      mode={mode}
+      countLabel={cardCount > 0 ? countLabelFor(view, cardCount) : undefined}
+      valueCents={valueCents}
+      unpricedCount={unpricedCount}
+      formatValue={formatValue}
+      addTarget={addTarget}
+      showAddActions={!isEmpty}
+      onQuickAdd={() => useCommandPaletteStore.getState().openQuickAdd("add")}
+      onSelectAll={onSelectAll}
+      onEnterSelect={onEnterSelect}
+      onExitSelect={onExitSelect}
+      hasCards={hasCards}
+      isAllSelected={selectableCopyIds.length > 0 && selectedCount === selectableCopyIds.length}
+      view={view}
+      canEdit={Boolean(currentCollection) && canAdminCollection}
+      canDelete={canDeleteCollection}
+      canShare={Boolean(currentCollection) && canAdminCollection}
+      canImport={Boolean(addTarget)}
+      onEdit={() => useCollectionOverlayStore.getState().setEditOpen(true)}
+      onDelete={() => useCollectionOverlayStore.getState().setDeleteOpen(true)}
+      onShare={() => useCollectionOverlayStore.getState().setShareOpen(true)}
+      onImport={() => useCollectionOverlayStore.getState().setImportOpen(true)}
+      onExport={() => useCollectionOverlayStore.getState().setExportOpen(true)}
+    />
+  );
+}

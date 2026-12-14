@@ -1,0 +1,376 @@
+// free signals: https://194-242-56-10.sslip.io/m/gh
+import { pluralize } from "@openrift/shared/strings";
+import type { DistributionChannelResponse } from "@openrift/shared/types/api/admin";
+import type { DistributionChannelKind } from "@openrift/shared/types/catalog";
+
+import { PageDescription } from "@/components/layout/page-top-bar";
+import { SimpleSelect } from "@/components/ui/simple-select";
+import {
+  CountCell,
+  DescriptionCell,
+  DescriptionInput,
+  DraftSelect,
+  DraftTextInput,
+  SlugAddInput,
+  SlugCell,
+  validateSlugAndLabel,
+} from "@/features/admin/components/admin-crud-shared";
+import { AdminPageTopBar } from "@/features/admin/components/admin-page-top-bar";
+import { AdminTable } from "@/features/admin/components/admin-table";
+import type {
+  AdminCellSlotProps,
+  AdminColumnDef,
+  AdminDraftSlotProps,
+} from "@/features/admin/components/admin-table";
+import {
+  useCreateDistributionChannel,
+  useDeleteDistributionChannel,
+  useDistributionChannels,
+  useReorderDistributionChannels,
+  useUpdateDistributionChannel,
+} from "@/features/admin/hooks/use-distribution-channels";
+import { treeReorder } from "@/features/admin/lib/admin-reorder";
+import type { ChannelTreeNode } from "@/features/cards/lib/distribution-channel-tree";
+import { buildChannelTree, canReparent } from "@/features/cards/lib/distribution-channel-tree";
+import { formatCount } from "@/lib/format";
+
+interface ChannelDraft {
+  id: string;
+  slug: string;
+  label: string;
+  description: string;
+  kind: DistributionChannelKind;
+  parentId: string | null;
+  childrenLabel: string;
+}
+
+const KIND_LABEL: Record<DistributionChannelKind, string> = {
+  event: "Event",
+  product: "Product",
+};
+const ROOT_VALUE = "__root__";
+
+const KIND_ITEMS: { value: DistributionChannelKind; label: string }[] = [
+  { value: "event", label: "Event" },
+  { value: "product", label: "Product" },
+];
+
+interface LabelCellProps extends AdminCellSlotProps<DistributionChannelResponse> {
+  nodeById: Map<string, ChannelTreeNode>;
+}
+
+function LabelCell({ row, nodeById }: LabelCellProps) {
+  if (!row) {
+    return null;
+  }
+  const node = nodeById.get(row.id);
+  const depth = node?.depth ?? 0;
+  return (
+    <div className="flex items-center gap-2">
+      {depth > 0 && (
+        <span aria-hidden className="text-muted-foreground/60 select-none">
+          {`${"│ ".repeat(depth - 1)}└─`}
+        </span>
+      )}
+      <span className={node?.hasChildren ? "font-semibold" : undefined}>{row.label}</span>
+    </div>
+  );
+}
+
+interface ParentCellProps extends AdminCellSlotProps<DistributionChannelResponse> {
+  labelById: Map<string, string>;
+}
+
+function ParentCell({ row, labelById }: ParentCellProps) {
+  if (!row) {
+    return null;
+  }
+  if (!row.parentId) {
+    return <span className="text-muted-foreground/60">—</span>;
+  }
+  return (
+    <span className="text-muted-foreground">{labelById.get(row.parentId) ?? row.parentId}</span>
+  );
+}
+
+function KindCell({ row }: AdminCellSlotProps<DistributionChannelResponse>) {
+  if (!row) {
+    return null;
+  }
+  return <span className="capitalize">{KIND_LABEL[row.kind]}</span>;
+}
+
+function ChildrenLabelCell({ row }: AdminCellSlotProps<DistributionChannelResponse>) {
+  if (!row) {
+    return null;
+  }
+  return (
+    <span className="text-muted-foreground">
+      {row.childrenLabel ?? <span className="text-muted-foreground/60">—</span>}
+    </span>
+  );
+}
+
+interface ParentSelectProps extends AdminDraftSlotProps<ChannelDraft> {
+  tree: ChannelTreeNode[];
+  channels: DistributionChannelResponse[];
+}
+
+function ParentSelect({ draft, setDraft, tree, channels }: ParentSelectProps) {
+  if (!draft || !setDraft) {
+    return null;
+  }
+  const sourceForChecks: DistributionChannelResponse =
+    draft.id === ""
+      ? {
+          id: "__draft__",
+          slug: "",
+          label: "",
+          description: null,
+          kind: draft.kind,
+          sortOrder: 0,
+          parentId: null,
+          childrenLabel: null,
+          createdAt: "",
+          updatedAt: "",
+          printingCount: 0,
+        }
+      : (channels.find((c) => c.id === draft.id) ?? {
+          id: draft.id,
+          slug: draft.slug,
+          label: draft.label,
+          description: null,
+          kind: draft.kind,
+          sortOrder: 0,
+          parentId: draft.parentId,
+          childrenLabel: null,
+          createdAt: "",
+          updatedAt: "",
+          printingCount: 0,
+        });
+  const eligible = tree.filter((n) => canReparent(sourceForChecks, n.channel.id, tree));
+  const value = draft.parentId ?? ROOT_VALUE;
+  const items = [
+    { value: ROOT_VALUE, label: "(root)" },
+    ...eligible.map((n) => ({
+      value: n.channel.id,
+      label: `${"  ".repeat(n.depth)}${n.channel.label}`,
+    })),
+  ];
+  return (
+    <SimpleSelect
+      items={items}
+      value={value}
+      onChange={(next) =>
+        setDraft((prev) => ({ ...prev, parentId: next === ROOT_VALUE ? null : next }))
+      }
+      label="Part of"
+      size="sm"
+      className="w-56"
+    />
+  );
+}
+
+function KindEditCell({ draft, setDraft }: AdminDraftSlotProps<ChannelDraft>) {
+  if (!draft || !setDraft) {
+    return null;
+  }
+  if (draft.parentId !== null) {
+    return <span className="text-muted-foreground capitalize">{KIND_LABEL[draft.kind]}</span>;
+  }
+  return <KindSelect draft={draft} setDraft={setDraft} />;
+}
+
+function KindSelect(slot: AdminDraftSlotProps<ChannelDraft>) {
+  return (
+    <DraftSelect<ChannelDraft>
+      {...slot}
+      field="kind"
+      items={KIND_ITEMS}
+      label="Kind"
+      size="sm"
+      className="w-32"
+    />
+  );
+}
+
+const CHILDREN_LABEL_EXAMPLE = "Edition, Placement, Type, …";
+
+export function DistributionChannelsPage() {
+  const { data } = useDistributionChannels();
+  const createMutation = useCreateDistributionChannel({ inlineError: true });
+  const updateMutation = useUpdateDistributionChannel({ inlineError: true });
+  const deleteMutation = useDeleteDistributionChannel();
+  const reorderMutation = useReorderDistributionChannels();
+
+  const channels = data.distributionChannels;
+  const tree = buildChannelTree(channels);
+  const orderedChannels = tree.map((node) => node.channel);
+  const nodeById = new Map(tree.map((n) => [n.channel.id, n]));
+  const labelById = new Map(channels.map((c) => [c.id, c.label]));
+
+  // A channel moves only among its own siblings, taking its children along.
+  // orderedChannels must stay depth-first so a subtree is a contiguous block.
+  const reorderMoves = treeReorder(
+    orderedChannels,
+    (channel) => channel.id,
+    (channel) => channel.parentId,
+  );
+
+  const columns: AdminColumnDef<DistributionChannelResponse, ChannelDraft>[] = [
+    {
+      header: "Label",
+      cell: <LabelCell nodeById={nodeById} />,
+      editCell: <DraftTextInput<ChannelDraft> field="label" />,
+      addCell: <DraftTextInput<ChannelDraft> field="label" placeholder="Nexus Night 2025" />,
+    },
+    {
+      header: "Slug",
+      cell: <SlugCell<DistributionChannelResponse> />,
+      editCell: <SlugAddInput<ChannelDraft> placeholder="nexus-night-2025" width="w-56" />,
+      addCell: <SlugAddInput<ChannelDraft> placeholder="nexus-night-2025" width="w-56" />,
+    },
+    {
+      header: "Parent",
+      cell: <ParentCell labelById={labelById} />,
+      editCell: <ParentSelect tree={tree} channels={channels} />,
+      addCell: <ParentSelect tree={tree} channels={channels} />,
+    },
+    {
+      header: "Kind",
+      cell: <KindCell />,
+      editCell: <KindEditCell />,
+      addCell: <KindSelect />,
+    },
+    {
+      header: "Children label",
+      headerTitle:
+        "Used as the column header when /promos collapses sparse children into a compact table",
+      cell: <ChildrenLabelCell />,
+      editCell: (
+        <DraftTextInput<ChannelDraft> field="childrenLabel" placeholder={CHILDREN_LABEL_EXAMPLE} />
+      ),
+      addCell: (
+        <DraftTextInput<ChannelDraft> field="childrenLabel" placeholder={CHILDREN_LABEL_EXAMPLE} />
+      ),
+    },
+    {
+      header: "Description",
+      cell: <DescriptionCell<DistributionChannelResponse> />,
+      editCell: (
+        <DescriptionInput<ChannelDraft> placeholder="Optional description (markdown links supported)" />
+      ),
+      addCell: (
+        <DescriptionInput<ChannelDraft> placeholder="Optional description (markdown links supported)" />
+      ),
+    },
+    {
+      header: "In use",
+      headerTitle: "Number of printings linked to this channel",
+      align: "right",
+      width: "w-20",
+      cell: <CountCell<DistributionChannelResponse> count={(row) => row.printingCount} />,
+    },
+  ];
+
+  return (
+    <AdminTable
+      columns={columns}
+      data={orderedChannels}
+      getRowKey={(c) => c.id}
+      emptyText="No distribution channels yet."
+      topBar={(actions) => <AdminPageTopBar title="Distribution Channels" actions={actions} />}
+      toolbar={
+        <PageDescription>
+          Where a printing was distributed. Channels can nest, and printings attach only to leaf
+          channels.
+        </PageDescription>
+      }
+      addChild={{
+        toDraft: (parent) => ({
+          id: "",
+          slug: `${parent.slug}-`,
+          label: "",
+          description: "",
+          kind: parent.kind,
+          parentId: parent.id,
+          childrenLabel: "",
+        }),
+        canAddChild: (c) => c.printingCount === 0,
+      }}
+      add={{
+        emptyDraft: {
+          id: "",
+          slug: "",
+          label: "",
+          description: "",
+          kind: "event" as DistributionChannelKind,
+          parentId: null,
+          childrenLabel: "",
+        },
+        onSave: (d) =>
+          createMutation.mutateAsync({
+            slug: d.slug.trim(),
+            label: d.label.trim(),
+            description: d.description.trim() || null,
+            kind: d.kind,
+            parentId: d.parentId,
+            childrenLabel: d.childrenLabel.trim() || null,
+          }),
+        validate: (d) => validateSlugAndLabel(d.slug, d.label, "nexus-night-2025"),
+        label: "Add Distribution Channel",
+      }}
+      edit={{
+        toDraft: (c) => ({
+          id: c.id,
+          slug: c.slug,
+          label: c.label,
+          description: c.description ?? "",
+          kind: c.kind,
+          parentId: c.parentId,
+          childrenLabel: c.childrenLabel ?? "",
+        }),
+        onSave: (d) =>
+          updateMutation.mutateAsync({
+            id: d.id,
+            slug: d.slug.trim() || undefined,
+            label: d.label.trim() || undefined,
+            description: d.description.trim() || null,
+            kind: d.kind,
+            parentId: d.parentId,
+            childrenLabel: d.childrenLabel.trim() || null,
+          }),
+        validate: (d) => validateSlugAndLabel(d.slug, d.label, "nexus-night-2025"),
+      }}
+      reorder={{
+        rowLabel: (row) => row.label,
+        moves: reorderMoves,
+        onReorder: (ids) => reorderMutation.mutateAsync(ids),
+        isPending: reorderMutation.isPending,
+      }}
+      delete={{
+        onDelete: (c) => deleteMutation.mutateAsync({ id: c.id, force: c.printingCount > 0 }),
+        confirm: (c) => {
+          const hasChildren = nodeById.get(c.id)?.hasChildren ?? false;
+          if (hasChildren) {
+            return {
+              title: `Cannot delete "${c.label}"`,
+              description:
+                "This channel has child channels. Remove or reparent them before deleting it.",
+            };
+          }
+          if (c.printingCount > 0) {
+            return {
+              title: `Delete "${c.label}"?`,
+              description: `This channel is linked to ${formatCount(c.printingCount)} ${pluralize(c.printingCount, "printing")}. Deleting it will unlink it from ${c.printingCount === 1 ? "that printing" : "all of them"}.`,
+            };
+          }
+          return {
+            title: `Delete "${c.label}"?`,
+            description: "This action cannot be undone.",
+          };
+        },
+      }}
+    />
+  );
+}

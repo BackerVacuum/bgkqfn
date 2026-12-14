@@ -1,0 +1,243 @@
+import { isTradedCardTrade } from "@openrift/shared/card-trade-lifecycle";
+import type { ListIntent } from "@openrift/shared/types/api/list";
+import { Link } from "@tanstack/react-router";
+import { HandshakeIcon } from "lucide-react";
+
+import { EmptyState } from "@/components/empty-state";
+import { TopBarBreadcrumbBar } from "@/components/layout/top-bar-breadcrumb";
+import { PersonPageHeader } from "@/components/person-page-header";
+import { Badge } from "@/components/ui/badge";
+import { buttonVariants } from "@/components/ui/button";
+import { RowList, RowListItem } from "@/components/ui/row-list";
+import { SectionHeading } from "@/components/ui/section-heading";
+import { CardDetailOverlayProvider } from "@/features/cards/components/card-detail-opener";
+import {
+  useGroupTrades,
+  useTradeSheet,
+  useUserTrades,
+} from "@/features/groups/hooks/use-card-trades";
+import {
+  useFriendGroupDetail,
+  useFriendGroupMemberDetail,
+} from "@/features/groups/hooks/use-friend-groups";
+import { roleLabel } from "@/features/groups/lib/group-roles";
+import {
+  bucketMemberTrades,
+  countTradeSuggestions,
+  withoutLiveTradeMatches,
+} from "@/features/groups/lib/trade-derivation";
+import { useRequiredUserId } from "@/hooks/use-session";
+import { memberName } from "@/lib/member-name";
+import { cn, PAGE_PADDING, PAGE_WIDTH } from "@/lib/utils";
+import { m } from "@/paraglide/messages.js";
+
+import { ContactMethodChips } from "./contact-method-chips";
+import { SharedCollectionRow } from "./shared-collection-row";
+import { SharedListRow } from "./shared-list-row";
+
+interface MemberDetailPageProps {
+  slug: string;
+  userId: string;
+}
+
+function listSections(): { intent: Extract<ListIntent, "wish" | "trade">; heading: string }[] {
+  return [
+    { intent: "wish", heading: m.groups_member_wishlists() },
+    { intent: "trade", heading: m.groups_member_tradelists() },
+  ];
+}
+
+function tradeSummaryLine(
+  openCount: number,
+  needsYouCount: number,
+  matchCount: number,
+  tradedCount: number,
+): string {
+  const parts: string[] = [];
+  if (openCount > 0) {
+    parts.push(m.groups_member_open_trades({ count: openCount }));
+  }
+  if (needsYouCount > 0) {
+    parts.push(m.groups_member_needs_you({ count: needsYouCount }));
+  }
+  if (matchCount > 0) {
+    parts.push(m.groups_member_possible_trades({ count: matchCount }));
+  }
+  if (tradedCount > 0) {
+    parts.push(m.groups_member_trades_done({ count: tradedCount }));
+  }
+  return parts.length > 0 ? parts.join(" · ") : m.groups_member_nothing_traded();
+}
+
+/**
+ * Own component: the API refuses to open a trade sheet for the viewer's own
+ * page, so this is mounted only for other members.
+ */
+function MemberTradeSection({
+  slug,
+  userId,
+  groupId,
+  memberDisplayName,
+  hasSharedAnything,
+}: {
+  slug: string;
+  userId: string;
+  groupId: string;
+  memberDisplayName: string;
+  hasSharedAnything: boolean;
+}) {
+  const { data: tradesData } = useGroupTrades(groupId);
+  const { data: allTradesData } = useUserTrades();
+  const { data: sheet } = useTradeSheet(userId);
+
+  // Drops suggestions that already have a live trade with this member, so a
+  // suggestion and the trade it became aren't counted twice.
+  const liveTrades = allTradesData?.items ?? tradesData?.items ?? [];
+  const incomingMatches = withoutLiveTradeMatches(
+    sheet.othersHaveYourWants,
+    liveTrades,
+    "incoming",
+  );
+  const outgoingMatches = withoutLiveTradeMatches(
+    sheet.othersWantYourHaves,
+    liveTrades,
+    "outgoing",
+  );
+  const { active, actionNeeded } = bucketMemberTrades(liveTrades, userId);
+  const tradedCount = liveTrades.filter(
+    (trade) => trade.counterparty.userId === userId && isTradedCardTrade(trade),
+  ).length;
+  const openCount = active.length + actionNeeded.length;
+  const matchCount = countTradeSuggestions(incomingMatches, outgoingMatches);
+  const tradeSummary = tradeSummaryLine(openCount, actionNeeded.length, matchCount, tradedCount);
+
+  // Otherwise a member with no shares and no trades would show a "Nothing
+  // traded yet" card stacked on a "hasn't shared anything" line.
+  if (!hasSharedAnything && openCount === 0 && matchCount === 0 && tradedCount === 0) {
+    return (
+      <EmptyState
+        icon={HandshakeIcon}
+        title={m.groups_member_nothing_here_title()}
+        description={m.groups_member_nothing_here_description({ member: memberDisplayName })}
+      />
+    );
+  }
+
+  return (
+    <section className="flex flex-col gap-3">
+      <SectionHeading>{m.groups_nav_trades()}</SectionHeading>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="min-w-0">{tradeSummary}</p>
+        <Link
+          to="/trades/$userId"
+          params={{ userId }}
+          search={{ from: slug }}
+          className={buttonVariants()}
+        >
+          {m.groups_member_open_trade_sheet()}
+        </Link>
+      </div>
+      {hasSharedAnything ? null : (
+        <p className="text-muted-foreground">
+          {m.groups_member_has_not_shared({ member: memberDisplayName })}
+        </p>
+      )}
+    </section>
+  );
+}
+
+export function MemberDetailPage({ slug, userId }: MemberDetailPageProps) {
+  const { data } = useFriendGroupMemberDetail(slug, userId);
+  const { data: groupDetail } = useFriendGroupDetail(slug);
+  const viewerId = useRequiredUserId();
+  const isSelf = userId === viewerId;
+  const { member } = data;
+
+  const sortedShares = data.shares.toSorted((a, b) => a.listName.localeCompare(b.listName));
+  const hasShares = sortedShares.length > 0;
+  const sortedCollections = data.collectionShares.toSorted((a, b) =>
+    a.collectionName.localeCompare(b.collectionName),
+  );
+  const hasCollections = sortedCollections.length > 0;
+
+  return (
+    <>
+      <TopBarBreadcrumbBar
+        segments={[
+          { label: groupDetail.group.name, link: <Link to="/groups/$slug" params={{ slug }} /> },
+          {
+            label: m.groups_nav_members(),
+            link: <Link to="/groups/$slug/members" params={{ slug }} />,
+          },
+          { label: memberName(member.userName) },
+        ]}
+      />
+      <CardDetailOverlayProvider>
+        <div className={cn(PAGE_WIDTH.capped, "flex flex-col gap-6", PAGE_PADDING)}>
+          <header>
+            <PersonPageHeader
+              image={member.userImage}
+              name={member.userName}
+              gravatarHash={member.gravatarHash}
+            >
+              <Badge variant="outline">{roleLabel(member.role)}</Badge>
+              <ContactMethodChips methods={member.contactMethods} />
+            </PersonPageHeader>
+          </header>
+
+          {isSelf ? null : (
+            <MemberTradeSection
+              slug={slug}
+              userId={userId}
+              groupId={groupDetail.group.id}
+              memberDisplayName={memberName(member.userName)}
+              hasSharedAnything={hasShares || hasCollections}
+            />
+          )}
+
+          {hasCollections ? (
+            <section className="flex flex-col gap-3">
+              <SectionHeading>{m.groups_nav_collections()}</SectionHeading>
+              <RowList>
+                {sortedCollections.map((share) => (
+                  <RowListItem key={share.collectionId}>
+                    <SharedCollectionRow slug={slug} share={share} />
+                  </RowListItem>
+                ))}
+              </RowList>
+            </section>
+          ) : null}
+
+          {hasShares
+            ? listSections().map(({ intent, heading }) => {
+                const sectionShares = sortedShares.filter((share) => share.listIntent === intent);
+                if (sectionShares.length === 0) {
+                  return null;
+                }
+                return (
+                  <section key={intent} className="flex flex-col gap-3">
+                    <SectionHeading>{heading}</SectionHeading>
+                    <ul className="flex flex-col gap-2">
+                      {sectionShares.map((share) => (
+                        <SharedListRow
+                          key={share.listId}
+                          slug={slug}
+                          member={member}
+                          share={share}
+                          showMember={false}
+                        />
+                      ))}
+                    </ul>
+                  </section>
+                );
+              })
+            : null}
+
+          {isSelf && !hasShares && !hasCollections ? (
+            <p className="text-muted-foreground">{m.groups_member_you_have_not_shared()}</p>
+          ) : null}
+        </div>
+      </CardDetailOverlayProvider>
+    </>
+  );
+}

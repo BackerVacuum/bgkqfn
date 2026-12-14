@@ -1,0 +1,785 @@
+import {
+  contactMethodSchema,
+  copyResponseSchema,
+  currencyResponseSchema,
+  finishSchema,
+  imageIdSchema,
+  listEntryDetailResponseSchema,
+  raritySchema,
+  tradePreferenceSchema,
+  tradePricePrefResponseSchema,
+  tradeTypeResponseSchema,
+} from "@openrift/shared/response-schemas";
+import {
+  friendGroupSlugParamSchema,
+  friendGroupSlugSchema,
+  withParams,
+} from "@openrift/shared/schemas";
+import { z } from "zod";
+
+import { GROUP_SHOP_SOURCES, parseGroupShopKey } from "../group-shops.js";
+import { marketplaceEnum } from "../types/pricing.js";
+import { authedRoute } from "./_base.js";
+import {
+  cancelTradeIdsField,
+  cardArtSchema,
+  nameField,
+  tradeCancelConflictError,
+} from "./fields.js";
+
+// Slugs that collide with app-level routes or squat targets, mirrored in the
+// route layer for a clean 400 before the DB rejects.
+export const RESERVED_FRIEND_GROUP_SLUGS = new Set(["new", "join", "create", "settings", "admin"]);
+
+export const createFriendGroupSchema = z
+  .object({
+    slug: friendGroupSlugSchema,
+    name: nameField(60),
+    description: z.string().max(500).nullable().optional(),
+    generateCode: z.boolean().default(true),
+  })
+  .refine((data) => !RESERVED_FRIEND_GROUP_SLUGS.has(data.slug), {
+    message: "Slug is reserved",
+    path: ["slug"],
+  });
+
+export const updateFriendGroupSchema = z
+  .object({
+    slug: friendGroupSlugSchema.optional(),
+    name: nameField(60).optional(),
+    description: z.string().max(500).nullable().optional(),
+    bannerPosition: z.number().int().min(0).max(100).optional(),
+  })
+  .refine((data) => data.slug === undefined || !RESERVED_FRIEND_GROUP_SLUGS.has(data.slug), {
+    message: "Slug is reserved",
+    path: ["slug"],
+  });
+
+export const friendGroupCodeQuerySchema = z.object({
+  code: z.string().min(8).max(64),
+});
+
+export const friendGroupJoinByCodeSchema = z.object({
+  code: z.string().min(8).max(64),
+});
+
+export const friendGroupUpdateRoleSchema = z.object({
+  role: z.enum(["admin", "member"]),
+});
+
+export const setRevealedContactsSchema = z.object({
+  contactMethodIds: z.array(z.uuid()).max(500),
+});
+
+const setTradeAutoAcceptSchema = z.object({
+  autoAcceptOffers: z.boolean(),
+  autoAcceptRequests: z.boolean(),
+});
+
+export const friendGroupTransferOwnershipSchema = z.object({
+  userId: z.string().min(1),
+});
+
+export const friendGroupShareListSchema = z.object({
+  listId: z.uuid(),
+});
+
+export const friendGroupShareCollectionSchema = z.object({
+  collectionId: z.uuid(),
+});
+
+export const friendGroupSlugAndUserParamSchema = z.object({
+  slug: friendGroupSlugSchema,
+  userId: z.string().min(1),
+});
+
+export const friendGroupSlugAndListIdParamSchema = z.object({
+  slug: friendGroupSlugSchema,
+  listId: z.uuid(),
+});
+
+export const friendGroupSlugAndCollectionIdParamSchema = z.object({
+  slug: friendGroupSlugSchema,
+  collectionId: z.uuid(),
+});
+
+export const friendGroupSlugAndLinkIdParamSchema = z.object({
+  slug: friendGroupSlugSchema,
+  linkId: z.uuid(),
+});
+
+const groupShopKeySchema = z
+  .string()
+  .refine((key) => parseGroupShopKey(key) !== null, { message: "Unknown shop key" });
+
+const groupShopSourceSchema = z.enum(GROUP_SHOP_SOURCES);
+
+export const friendGroupSlugAndShopKeyParamSchema = z.object({
+  slug: friendGroupSlugSchema,
+  shopKey: groupShopKeySchema,
+});
+
+export const friendGroupCalendarFeedKindSchema = z.enum(["tournaments", "shop_events"]);
+
+export const friendGroupSlugAndFeedKindParamSchema = z.object({
+  slug: friendGroupSlugSchema,
+  kind: friendGroupCalendarFeedKindSchema,
+});
+
+export const friendGroupCalendarFeedResponseSchema = z.object({
+  kind: friendGroupCalendarFeedKindSchema,
+  token: z.string(),
+});
+
+export const friendGroupCalendarFeedsResponseSchema = z.object({
+  items: z.array(friendGroupCalendarFeedResponseSchema),
+});
+
+export const friendGroupShopSearchQuerySchema = z.object({
+  q: z.string().min(2).max(80),
+});
+
+export const friendGroupLinkShopSchema = z.object({
+  shopKey: groupShopKeySchema,
+});
+
+export const friendGroupShopResponseSchema = z.object({
+  shopKey: z.string(),
+  source: groupShopSourceSchema,
+  name: z.string(),
+  location: z.string().nullable(),
+  upcomingCount: z.number().int(),
+  nextEventAt: z.string().nullable(),
+});
+
+export const friendGroupShopsResponseSchema = z.object({
+  items: z.array(friendGroupShopResponseSchema),
+  limit: z.number().int(),
+});
+
+export const friendGroupShopSearchResultSchema = z.object({
+  shopKey: z.string(),
+  source: groupShopSourceSchema,
+  name: z.string(),
+  location: z.string().nullable(),
+  upcomingCount: z.number().int(),
+  linked: z.boolean(),
+});
+
+export const friendGroupShopSearchResponseSchema = z.object({
+  items: z.array(friendGroupShopSearchResultSchema),
+});
+
+export const friendGroupShopEventResponseSchema = z.object({
+  externalId: z.string(),
+  name: z.string(),
+  startAt: z.string(),
+  shopKey: z.string(),
+  storeName: z.string(),
+  eventFormat: z.string().nullable(),
+  url: z.string(),
+});
+
+export const friendGroupShopEventsResponseSchema = z.object({
+  items: z.array(friendGroupShopEventResponseSchema),
+  shops: z.array(z.object({ shopKey: z.string(), name: z.string() })),
+  horizonDays: z.number().int(),
+  pastDays: z.number().int(),
+});
+
+export const friendGroupDiscordLinkResponseSchema = z.object({
+  id: z.string(),
+  guildId: z.string(),
+  guildName: z.string().nullable(),
+  linkedAt: z.string(),
+});
+
+export const friendGroupDiscordLinksResponseSchema = z.object({
+  items: z.array(friendGroupDiscordLinkResponseSchema),
+});
+
+export const friendGroupDiscordLinkCodeResponseSchema = z.object({
+  code: z.string(),
+  expiresAt: z.string(),
+});
+
+export const effectiveTradePreferenceSchema = z.object({
+  pricePref: tradePricePrefResponseSchema.nullable(),
+  priceAbsoluteCents: z.number().int().positive().nullable(),
+  tradeType: tradeTypeResponseSchema.nullable(),
+  currency: currencyResponseSchema.nullable(),
+});
+
+export const friendGroupRoleSchema = z.enum(["owner", "admin", "member"]);
+
+// Owns the `friend_group_invites.direction` vocabulary.
+export const friendGroupInviteDirectionSchema = z.enum(["invite", "request"]);
+
+export const friendGroupResponseSchema = z.object({
+  id: z.string(),
+  slug: z.string(),
+  name: z.string(),
+  description: z.string().nullable(),
+  bannerUrl: z.string().nullable(),
+  bannerPosition: z.number().int(),
+  code: z.string().nullable(),
+  codeRotatedAt: z.string(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+
+export const TRADE_VOLUME_WINDOW_DAYS = 30;
+
+// No email: this is a teaser, not the full member record.
+export const friendGroupMemberPreviewSchema = z.object({
+  userId: z.string(),
+  userName: z.string().nullable(),
+  userImage: z.string().nullable(),
+  gravatarHash: z.string(),
+});
+
+export const friendGroupSummaryResponseSchema = friendGroupResponseSchema.extend({
+  viewerRole: friendGroupRoleSchema,
+  memberCount: z.number().int().nonnegative(),
+  pendingRequestCount: z.number().int().nonnegative(),
+  memberPreviews: z.array(friendGroupMemberPreviewSchema),
+  sharedListCount: z.number().int().nonnegative(),
+  recentTradedCardCount: z.number().int().nonnegative(),
+  tradedCardCount: z.number().int().nonnegative(),
+});
+
+// A pending join request the viewer sent. Only member count is exposed; the
+// roster stays hidden until the request is accepted.
+const friendGroupOutgoingRequestSchema = z.object({
+  id: z.string(),
+  groupId: z.string(),
+  groupSlug: z.string(),
+  groupName: z.string(),
+  createdAt: z.string(),
+  memberCount: z.number().int().nonnegative(),
+});
+
+export const friendGroupListResponseSchema = z.object({
+  items: z.array(friendGroupSummaryResponseSchema),
+  outgoingRequests: z.array(friendGroupOutgoingRequestSchema),
+});
+
+export const friendGroupMemberResponseSchema = z.object({
+  userId: z.string(),
+  userName: z.string().nullable(),
+  userImage: z.string().nullable(),
+  gravatarHash: z.string(),
+  role: friendGroupRoleSchema,
+  contactMethods: z.array(contactMethodSchema),
+  autoAcceptOffers: z.boolean(),
+  autoAcceptRequests: z.boolean(),
+  joinedAt: z.string(),
+});
+
+export const friendGroupShareResponseSchema = z.object({
+  groupId: z.string(),
+  listId: z.string(),
+  listName: z.string(),
+  listIntent: z.enum(["wish", "trade", "organize"]),
+  listKind: z.enum(["card", "printing", "copy"]),
+  entryCount: z.number().int().nonnegative(),
+  userId: z.string(),
+  userName: z.string().nullable(),
+  sharedAt: z.string(),
+});
+
+export const friendGroupCollectionCoverSchema = cardArtSchema.extend({
+  printingId: z.string(),
+});
+
+export const friendGroupCollectionShareResponseSchema = z.object({
+  groupId: z.string(),
+  collectionId: z.string(),
+  collectionName: z.string(),
+  userId: z.string(),
+  userName: z.string().nullable(),
+  sharedAt: z.string(),
+  copyCount: z.number().int().nonnegative(),
+  coverPrintings: z.array(friendGroupCollectionCoverSchema).default([]),
+});
+
+export const friendGroupRequestResponseSchema = z.object({
+  id: z.string(),
+  userId: z.string(),
+  userName: z.string().nullable(),
+  userImage: z.string().nullable(),
+  gravatarHash: z.string(),
+  createdAt: z.string(),
+});
+
+const friendGroupViewerStatusSchema = z.enum(["member", "pending"]);
+
+export const friendGroupDetailResponseSchema = z.object({
+  group: friendGroupResponseSchema,
+  viewerStatus: friendGroupViewerStatusSchema,
+  viewerRole: friendGroupRoleSchema.nullable(),
+  members: z.array(friendGroupMemberResponseSchema),
+  shares: z.array(friendGroupShareResponseSchema),
+  collectionShares: z.array(friendGroupCollectionShareResponseSchema),
+  pendingRequests: z.array(friendGroupRequestResponseSchema),
+  cardsTradedCount: z.number().int().nonnegative().default(0),
+  cardsTradedByMember: z.record(z.string(), z.number().int().nonnegative()).default({}),
+});
+
+export const friendGroupJoinPreviewResponseSchema = z.object({
+  id: z.string(),
+  slug: z.string(),
+  name: z.string(),
+  description: z.string().nullable(),
+  memberCount: z.number().int().nonnegative(),
+  viewerStatus: z.enum(["available", "pending", "member"]),
+});
+
+export const friendGroupShareableListResponseSchema = z.object({
+  listId: z.string(),
+  listName: z.string(),
+  listIntent: z.enum(["wish", "trade", "organize"]),
+  listKind: z.enum(["card", "printing", "copy"]),
+  entryCount: z.number().int().nonnegative(),
+  sharedAt: z.string().nullable(),
+  tradeDefaults: tradePreferenceSchema,
+  currency: currencyResponseSchema.nullable(),
+  hasRule: z.boolean(),
+});
+
+export const friendGroupShareableListsResponseSchema = z.object({
+  items: z.array(friendGroupShareableListResponseSchema),
+});
+
+export const friendGroupShareableCollectionResponseSchema = z.object({
+  collectionId: z.string(),
+  collectionName: z.string(),
+  copyCount: z.number(),
+  sharedAt: z.string().nullable(),
+});
+
+export const friendGroupShareableCollectionsResponseSchema = z.object({
+  items: z.array(friendGroupShareableCollectionResponseSchema),
+});
+
+export const friendGroupMatchRowSchema = z.object({
+  counterpartyUserId: z.string(),
+  counterpartyName: z.string().nullable(),
+  counterpartyImage: z.string().nullable(),
+  counterpartyGravatarHash: z.string(),
+  counterpartyListId: z.string(),
+  counterpartyListName: z.string(),
+  viewerListName: z.string(),
+  sellEntryId: z.string().nullable(),
+  sellListId: z.string(),
+  copyId: z.string(),
+  condition: z.string().nullable(),
+  grader: z.string().nullable(),
+  grade: z.number().nullable(),
+  notesPublic: z.string().nullable(),
+  printingId: z.string(),
+  cardId: z.string(),
+  cardName: z.string(),
+  setId: z.string(),
+  rarity: raritySchema,
+  finish: finishSchema,
+  imageId: imageIdSchema.nullable(),
+  buyEntryId: z.string().nullable(),
+  buyListId: z.string(),
+  buyEntryKind: z.enum(["card", "printing"]),
+  buyQuantity: z.number().int().nonnegative(),
+  sellPref: effectiveTradePreferenceSchema,
+  buyPref: effectiveTradePreferenceSchema,
+});
+
+export const friendGroupMatchesResponseSchema = z.object({
+  othersHaveYourWants: z.array(friendGroupMatchRowSchema),
+  othersWantYourHaves: z.array(friendGroupMatchRowSchema),
+});
+
+// fulfillableQuantity is bounded by both the net wanted quantity and the box's
+// available stock (reserved/loaned/altered copies excluded).
+export const friendGroupBoxWantRowSchema = z.object({
+  collectionId: z.string(),
+  printingId: z.string(),
+  cardId: z.string(),
+  fulfillableQuantity: z.number().int().positive(),
+});
+
+export const friendGroupBoxWantsResponseSchema = z.object({
+  items: z.array(friendGroupBoxWantRowSchema),
+});
+
+export const friendGroupMemberDetailResponseSchema = z.object({
+  member: friendGroupMemberResponseSchema,
+  shares: z.array(friendGroupShareResponseSchema),
+  collectionShares: z.array(friendGroupCollectionShareResponseSchema),
+});
+
+export const friendGroupActivityEventSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("trade-completed"),
+    at: z.string(),
+    tradeId: z.string(),
+    printingId: z.string(),
+    cardId: z.string(),
+    quantity: z.number().int().positive(),
+    giverUserId: z.string().nullable(),
+    giverName: z.string().nullable(),
+    receiverUserId: z.string().nullable(),
+    receiverName: z.string().nullable(),
+  }),
+  z.object({
+    kind: z.literal("member-joined"),
+    at: z.string(),
+    userId: z.string(),
+    userName: z.string().nullable(),
+    userImage: z.string().nullable(),
+    gravatarHash: z.string(),
+  }),
+  z.object({
+    kind: z.literal("list-shared"),
+    at: z.string(),
+    userId: z.string(),
+    userName: z.string().nullable(),
+    listId: z.string(),
+    listName: z.string(),
+    listIntent: z.enum(["wish", "trade", "organize"]),
+    listKind: z.enum(["card", "printing", "copy"]),
+  }),
+  z.object({
+    kind: z.literal("collection-shared"),
+    at: z.string(),
+    userId: z.string(),
+    userName: z.string().nullable(),
+    collectionId: z.string(),
+    collectionName: z.string(),
+  }),
+  z.object({
+    kind: z.literal("match"),
+    at: z.string(),
+    counterpartyUserId: z.string(),
+    counterpartyName: z.string().nullable(),
+    counterpartyImage: z.string().nullable(),
+    counterpartyGravatarHash: z.string(),
+    printingId: z.string(),
+    cardId: z.string(),
+  }),
+]);
+
+export const friendGroupActivityResponseSchema = z.object({
+  events: z.array(friendGroupActivityEventSchema),
+});
+
+export const friendGroupSharedListDetailResponseSchema = z.object({
+  list: z.object({
+    id: z.string(),
+    name: z.string(),
+    intent: z.enum(["wish", "trade", "organize"]),
+    kind: z.enum(["card", "printing", "copy"]),
+    ownerUserId: z.string(),
+    ownerName: z.string().nullable(),
+    tradeDefaults: tradePreferenceSchema,
+    currency: currencyResponseSchema.nullable(),
+  }),
+  entries: z.array(listEntryDetailResponseSchema),
+});
+
+export const friendGroupSharedCollectionDetailResponseSchema = z.object({
+  collection: z.object({
+    id: z.string(),
+    name: z.string(),
+    description: z.string().nullable(),
+    copyCount: z.number().int().nonnegative(),
+    totalValueCents: z.number().int().nullable(),
+    unpricedCopyCount: z.number().int().nullable(),
+    valueMarketplace: marketplaceEnum,
+    ownerUserId: z.string(),
+    ownerName: z.string().nullable(),
+  }),
+  copies: z.array(copyResponseSchema),
+  viewerRole: friendGroupRoleSchema,
+});
+
+const TAG = "Friend Groups";
+
+const FG = "/api/v1/friend-groups";
+
+// Static single-segment paths (join, and `preview` on the public contract)
+// take precedence over `{slug}`.
+export const friendGroupsContract = {
+  list: authedRoute
+    .route({ method: "GET", path: FG, tags: [TAG] })
+    .output(friendGroupListResponseSchema),
+  create: authedRoute
+    .route({ method: "POST", path: FG, tags: [TAG], successStatus: 201 })
+    .input(createFriendGroupSchema)
+    .errors({ CONFLICT: { message: "Slug already in use" } })
+    .output(friendGroupResponseSchema),
+  join: authedRoute
+    .route({ method: "POST", path: `${FG}/join`, tags: [TAG], successStatus: 202 })
+    .errors({
+      NOT_FOUND: { message: "Group not found" },
+      CONFLICT: { message: "Already a member of that group" },
+    })
+    .input(friendGroupJoinByCodeSchema),
+  get: authedRoute
+    .route({ method: "GET", path: `${FG}/{slug}`, tags: [TAG] })
+    .input(friendGroupSlugParamSchema)
+    .errors({ NOT_FOUND: { message: "Group not found" } })
+    .output(friendGroupDetailResponseSchema),
+  // Detailed input structure: the path `slug` and body `slug` (rename target) would
+  // otherwise collide under the compact merge.
+  update: authedRoute
+    .route({ method: "PATCH", path: `${FG}/{slug}`, tags: [TAG], inputStructure: "detailed" })
+    .input(z.object({ params: friendGroupSlugParamSchema, body: updateFriendGroupSchema }))
+    .errors({
+      NOT_FOUND: { message: "Group not found" },
+      CONFLICT: { message: "Slug already in use" },
+    })
+    .output(friendGroupResponseSchema),
+  uploadBanner: authedRoute
+    .route({ method: "POST", path: `${FG}/{slug}/banner`, tags: [TAG] })
+    .errors({
+      NOT_FOUND: { message: "Group not found" },
+      PAYLOAD_TOO_LARGE: { message: "File exceeds 20 MB limit" },
+      BAD_REQUEST: { message: "File is not an image" },
+      TOO_MANY_REQUESTS: { message: "Daily upload limit reached" },
+      SERVICE_UNAVAILABLE: { message: "Uploads are paused. Please try again later." },
+    })
+    .input(friendGroupSlugParamSchema.extend({ file: z.instanceof(File) }))
+    .output(friendGroupResponseSchema),
+  removeBanner: authedRoute
+    .route({ method: "DELETE", path: `${FG}/{slug}/banner`, tags: [TAG] })
+    .errors({ NOT_FOUND: { message: "Group not found" } })
+    .input(friendGroupSlugParamSchema)
+    .output(friendGroupResponseSchema),
+  remove: authedRoute
+    .route({ method: "DELETE", path: `${FG}/{slug}`, tags: [TAG], successStatus: 204 })
+    .errors({ NOT_FOUND: { message: "Group not found" } })
+    .input(friendGroupSlugParamSchema),
+  disableCode: authedRoute
+    .route({ method: "DELETE", path: `${FG}/{slug}/code`, tags: [TAG] })
+    .input(friendGroupSlugParamSchema)
+    .errors({ NOT_FOUND: { message: "Group not found" } })
+    .output(friendGroupResponseSchema),
+  enableCode: authedRoute
+    .route({ method: "POST", path: `${FG}/{slug}/code`, tags: [TAG] })
+    .input(friendGroupSlugParamSchema)
+    .errors({ NOT_FOUND: { message: "Group not found" } })
+    .output(friendGroupResponseSchema),
+  acceptInvite: authedRoute
+    .route({
+      method: "POST",
+      path: `${FG}/{slug}/invites/{userId}/accept`,
+      tags: [TAG],
+      successStatus: 204,
+    })
+    .errors({ NOT_FOUND: { message: "Group or invite not found" } })
+    .input(friendGroupSlugAndUserParamSchema),
+  declineInvite: authedRoute
+    .route({
+      method: "DELETE",
+      path: `${FG}/{slug}/invites/{userId}`,
+      tags: [TAG],
+      successStatus: 204,
+    })
+    .errors({ NOT_FOUND: { message: "Group or invite not found" } })
+    .input(friendGroupSlugAndUserParamSchema),
+  leave: authedRoute
+    .route({ method: "POST", path: `${FG}/{slug}/leave`, tags: [TAG], successStatus: 204 })
+    .errors({
+      NOT_FOUND: { message: "Group not found" },
+      CONFLICT: { message: "Transfer ownership before leaving" },
+    })
+    .input(friendGroupSlugParamSchema),
+  transferOwnership: authedRoute
+    .route({
+      method: "POST",
+      path: `${FG}/{slug}/transfer-ownership`,
+      tags: [TAG],
+      successStatus: 204,
+    })
+    .errors({
+      NOT_FOUND: { message: "Group not found" },
+      BAD_REQUEST: { message: "Invalid transfer target" },
+    })
+    .input(withParams(friendGroupSlugParamSchema, friendGroupTransferOwnershipSchema)),
+  updateRole: authedRoute
+    .route({ method: "PATCH", path: `${FG}/{slug}/members/{userId}/role`, tags: [TAG] })
+    .input(withParams(friendGroupSlugAndUserParamSchema, friendGroupUpdateRoleSchema))
+    .errors({
+      NOT_FOUND: { message: "Member not found" },
+      CONFLICT: { message: "Cannot change that member's role" },
+    })
+    .output(friendGroupMemberResponseSchema),
+  setRevealedContacts: authedRoute
+    .route({ method: "PUT", path: `${FG}/{slug}/members/{userId}/contacts`, tags: [TAG] })
+    .input(withParams(friendGroupSlugAndUserParamSchema, setRevealedContactsSchema))
+    .errors({ NOT_FOUND: { message: "Member not found" } })
+    .output(friendGroupMemberResponseSchema),
+  setTradeAutoAccept: authedRoute
+    .route({
+      method: "PUT",
+      path: `${FG}/{slug}/members/{userId}/trade-auto-accept`,
+      tags: [TAG],
+    })
+    .input(withParams(friendGroupSlugAndUserParamSchema, setTradeAutoAcceptSchema))
+    .errors({ NOT_FOUND: { message: "Member not found" } })
+    .output(friendGroupMemberResponseSchema),
+  kickMember: authedRoute
+    .route({
+      method: "DELETE",
+      path: `${FG}/{slug}/members/{userId}`,
+      tags: [TAG],
+      successStatus: 204,
+    })
+    .errors({
+      NOT_FOUND: { message: "Member not found" },
+      BAD_REQUEST: { message: "Cannot kick yourself" },
+      CONFLICT: { message: "Cannot kick the owner" },
+    })
+    .input(friendGroupSlugAndUserParamSchema),
+  shareableLists: authedRoute
+    .route({ method: "GET", path: `${FG}/{slug}/shareable-lists`, tags: [TAG] })
+    .input(friendGroupSlugParamSchema)
+    .errors({ NOT_FOUND: { message: "Group not found" } })
+    .output(friendGroupShareableListsResponseSchema),
+  shareList: authedRoute
+    .route({ method: "POST", path: `${FG}/{slug}/lists`, tags: [TAG], successStatus: 204 })
+    .errors({ NOT_FOUND: { message: "Group or list not found" } })
+    .input(withParams(friendGroupSlugParamSchema, friendGroupShareListSchema)),
+  unshareList: authedRoute
+    .route({
+      method: "DELETE",
+      path: `${FG}/{slug}/lists/{listId}`,
+      tags: [TAG],
+      successStatus: 204,
+    })
+    .errors({
+      NOT_FOUND: { message: "Group or list not found" },
+      CONFLICT: tradeCancelConflictError,
+    })
+    .input(
+      withParams(friendGroupSlugAndListIdParamSchema, { cancelTradeIds: cancelTradeIdsField }),
+    ),
+  shareableCollections: authedRoute
+    .route({ method: "GET", path: `${FG}/{slug}/shareable-collections`, tags: [TAG] })
+    .input(friendGroupSlugParamSchema)
+    .errors({ NOT_FOUND: { message: "Group not found" } })
+    .output(friendGroupShareableCollectionsResponseSchema),
+  shareCollection: authedRoute
+    .route({ method: "POST", path: `${FG}/{slug}/collections`, tags: [TAG], successStatus: 204 })
+    .errors({ NOT_FOUND: { message: "Group or collection not found" } })
+    .input(withParams(friendGroupSlugParamSchema, friendGroupShareCollectionSchema)),
+  unshareCollection: authedRoute
+    .route({
+      method: "DELETE",
+      path: `${FG}/{slug}/collections/{collectionId}`,
+      tags: [TAG],
+      successStatus: 204,
+    })
+    .errors({ NOT_FOUND: { message: "Group or collection not found" } })
+    .input(friendGroupSlugAndCollectionIdParamSchema),
+  getSharedCollection: authedRoute
+    .route({ method: "GET", path: `${FG}/{slug}/collections/{collectionId}`, tags: [TAG] })
+    .input(friendGroupSlugAndCollectionIdParamSchema)
+    .errors({ NOT_FOUND: { message: "Group or collection not found" } })
+    .output(friendGroupSharedCollectionDetailResponseSchema),
+  matches: authedRoute
+    .route({ method: "GET", path: `${FG}/{slug}/matches`, tags: [TAG] })
+    .input(friendGroupSlugParamSchema)
+    .errors({ NOT_FOUND: { message: "Group not found" } })
+    .output(friendGroupMatchesResponseSchema),
+  boxWants: authedRoute
+    .route({ method: "GET", path: `${FG}/{slug}/box-wants`, tags: [TAG] })
+    .input(friendGroupSlugParamSchema)
+    .errors({ NOT_FOUND: { message: "Group not found" } })
+    .output(friendGroupBoxWantsResponseSchema),
+  getSharedList: authedRoute
+    .route({ method: "GET", path: `${FG}/{slug}/lists/{listId}`, tags: [TAG] })
+    .input(friendGroupSlugAndListIdParamSchema)
+    .errors({ NOT_FOUND: { message: "Group or list not found" } })
+    .output(friendGroupSharedListDetailResponseSchema),
+  getMemberDetail: authedRoute
+    .route({ method: "GET", path: `${FG}/{slug}/members/{userId}`, tags: [TAG] })
+    .input(friendGroupSlugAndUserParamSchema)
+    .errors({ NOT_FOUND: { message: "Member not found" } })
+    .output(friendGroupMemberDetailResponseSchema),
+  activity: authedRoute
+    .route({ method: "GET", path: `${FG}/{slug}/activity`, tags: [TAG] })
+    .input(friendGroupSlugParamSchema)
+    .errors({ NOT_FOUND: { message: "Group not found" } })
+    .output(friendGroupActivityResponseSchema),
+  createDiscordLinkCode: authedRoute
+    .route({ method: "POST", path: `${FG}/{slug}/discord-links/code`, tags: [TAG] })
+    .input(friendGroupSlugParamSchema)
+    .errors({ NOT_FOUND: { message: "Group not found" } })
+    .output(friendGroupDiscordLinkCodeResponseSchema),
+  listDiscordLinks: authedRoute
+    .route({ method: "GET", path: `${FG}/{slug}/discord-links`, tags: [TAG] })
+    .input(friendGroupSlugParamSchema)
+    .errors({ NOT_FOUND: { message: "Group not found" } })
+    .output(friendGroupDiscordLinksResponseSchema),
+  listShops: authedRoute
+    .route({ method: "GET", path: `${FG}/{slug}/shops`, tags: [TAG] })
+    .input(friendGroupSlugParamSchema)
+    .errors({ NOT_FOUND: { message: "Group not found" } })
+    .output(friendGroupShopsResponseSchema),
+  searchShops: authedRoute
+    .route({ method: "GET", path: `${FG}/{slug}/shop-search`, tags: [TAG] })
+    .input(withParams(friendGroupSlugParamSchema, friendGroupShopSearchQuerySchema))
+    .errors({ NOT_FOUND: { message: "Group not found" } })
+    .output(friendGroupShopSearchResponseSchema),
+  linkShop: authedRoute
+    .route({ method: "POST", path: `${FG}/{slug}/shops`, tags: [TAG], successStatus: 204 })
+    .errors({
+      NOT_FOUND: { message: "Group or shop not found" },
+      CONFLICT: { message: "Shop limit reached" },
+    })
+    .input(withParams(friendGroupSlugParamSchema, friendGroupLinkShopSchema)),
+  unlinkShop: authedRoute
+    .route({
+      method: "DELETE",
+      path: `${FG}/{slug}/shops/{shopKey}`,
+      tags: [TAG],
+      successStatus: 204,
+    })
+    .errors({ NOT_FOUND: { message: "Group or shop not found" } })
+    .input(friendGroupSlugAndShopKeyParamSchema),
+  shopEvents: authedRoute
+    .route({ method: "GET", path: `${FG}/{slug}/shop-events`, tags: [TAG] })
+    .input(friendGroupSlugParamSchema)
+    .errors({ NOT_FOUND: { message: "Group not found" } })
+    .output(friendGroupShopEventsResponseSchema),
+  listCalendarFeeds: authedRoute
+    .route({ method: "GET", path: `${FG}/{slug}/calendar-feeds`, tags: [TAG] })
+    .input(friendGroupSlugParamSchema)
+    .errors({ NOT_FOUND: { message: "Group not found" } })
+    .output(friendGroupCalendarFeedsResponseSchema),
+  enableCalendarFeed: authedRoute
+    .route({ method: "PUT", path: `${FG}/{slug}/calendar-feeds/{kind}`, tags: [TAG] })
+    .input(friendGroupSlugAndFeedKindParamSchema)
+    .errors({ NOT_FOUND: { message: "Group not found" } })
+    .output(friendGroupCalendarFeedResponseSchema),
+  disableCalendarFeed: authedRoute
+    .route({
+      method: "DELETE",
+      path: `${FG}/{slug}/calendar-feeds/{kind}`,
+      tags: [TAG],
+      successStatus: 204,
+    })
+    .errors({ NOT_FOUND: { message: "Group not found" } })
+    .input(friendGroupSlugAndFeedKindParamSchema),
+  deleteDiscordLink: authedRoute
+    .route({
+      method: "DELETE",
+      path: `${FG}/{slug}/discord-links/{linkId}`,
+      tags: [TAG],
+      successStatus: 204,
+    })
+    .errors({ NOT_FOUND: { message: "Group or link not found" } })
+    .input(friendGroupSlugAndLinkIdParamSchema),
+};
+
+export type FriendGroupsContract = typeof friendGroupsContract;

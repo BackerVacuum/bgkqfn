@@ -1,0 +1,177 @@
+# free signals: https://194-242-56-10.sslip.io/m/gh
+# Dev:  docker compose up db       (just Postgres; run API + Vite natively with bun dev)
+# Prod: docker compose up -d       (Postgres + app + web)
+services:
+  # PostgreSQL database.
+  db:
+    image: postgres:18.7-alpine
+    user: "${UID:-1000}:${GID:-1000}"
+    # Parallel query allocates DSM segments out of /dev/shm, which Docker caps
+    # at 64m by default; a burst of parallel hash joins then fails with ENOSPC.
+    shm_size: 256mb
+    # Raising work_mem or max_parallel_workers raises the DSM ceiling above;
+    # both must move together with shm_size or parallel hash joins ENOSPC again.
+    command: >
+      postgres
+      -c shared_preload_libraries=pg_stat_statements
+      -c pg_stat_statements.track=all
+      -c pg_stat_statements.max=5000
+      -c shared_buffers=512MB
+      -c work_mem=8MB
+      -c max_parallel_workers=4
+    ports:
+      - "127.0.0.1:${DB_PORT:-5432}:5432"
+    volumes:
+      - ./data/postgres:/var/lib/postgresql
+    env_file:
+      - .env
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "10"
+    restart: unless-stopped
+
+  # Hono API server (runs migrations on startup, schedules cron jobs).
+  api:
+    image: ghcr.io/openriftapp/openrift-api:${IMAGE_TAG:-latest}
+    user: "${UID:-1000}:${GID:-1000}"
+    # As PID 1, bun ignores any signal it has no handler for, so a stop during
+    # startup migrations would wait out the whole stop timeout.
+    init: true
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file:
+      - .env
+    volumes:
+      - ./media:/app/media
+    ports:
+      - "127.0.0.1:${API_PORT:-3001}:3000"
+    # /api/health also pings the DB, so "healthy" means actually serving.
+    # start_period covers the startup migrations after a deploy.
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+      start_interval: 1s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "10"
+    restart: unless-stopped
+
+  # TanStack Start SSR server (internal only — not exposed to host).
+  web:
+    image: ghcr.io/openriftapp/openrift-web:${IMAGE_TAG:-latest}
+    # The wait-for-api entrypoint probes with busybox `timeout`, which orphans a
+    # watchdog onto PID 1 before exec'ing the real command, and bun never reaps
+    # it. tini reaps it and still forwards SIGTERM, so stop_grace_period holds.
+    init: true
+    # Healthy, not just started: an SSR server talking to a still-migrating API
+    # throws connect errors. Only applies to `docker compose up`; the daemon
+    # ignores depends_on when it starts containers itself, so the image also
+    # carries a wait-for-api entrypoint.
+    depends_on:
+      api:
+        condition: service_healthy
+    # start_period covers the entrypoint's wait for the API (up to
+    # API_WAIT_TIMEOUT, default 120s) plus SSR boot. Without it, a reboot where
+    # the API is slow to migrate would mark web unhealthy while the gate is
+    # doing exactly what it should.
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3001/health || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 150s
+      start_interval: 1s
+    environment:
+      PORT: "3001"
+      API_INTERNAL_URL: "http://api:3000"
+      # Resolved per-container at startup from .env so the same image can ship
+      # to prod and preview. Each deploy sets APP_ENV (production|preview)
+      # and SITE_URL in its own .env.
+      APP_ENV: "${APP_ENV:-production}"
+      SITE_URL: "${SITE_URL}"
+      # Self-hosted instances only: the official site's legal pages are hidden on
+      # other hosts, and the footer links these instead. Unset hides the link.
+      LEGAL_NOTICE_URL: "${LEGAL_NOTICE_URL-}"
+      PRIVACY_POLICY_URL: "${PRIVACY_POLICY_URL-}"
+      # Sentry DSN shared by the SSR Node process and the browser SDK (the
+      # browser receives it inlined into the SSR shell). The api service
+      # also reads this via env_file to derive its tunnel forwarding target.
+      SENTRY_DSN_SSR: "${SENTRY_DSN_SSR-}"
+      # Unset leaves SSR tracing off. The name is explicit because .env names the api.
+      OTEL_EXPORTER_OTLP_ENDPOINT: "${OTEL_EXPORTER_OTLP_ENDPOINT-}"
+      OTEL_SERVICE_NAME: "openrift-web"
+      # Bun caches DNS for 30 s; a recreated api container gets a new address.
+      BUN_CONFIG_DNS_TIME_TO_LIVE_SECONDS: "2"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "10"
+    restart: unless-stopped
+    stop_grace_period: 15s
+
+  # Discord bot (card lookups over the public API). Opt-in per instance: set
+  # COMPOSE_PROFILES=bot in the instance's .env to run it; without the profile
+  # the service is skipped entirely (preview stays bot-less by default).
+  bot:
+    image: ghcr.io/openriftapp/openrift-bot:${IMAGE_TAG:-latest}
+    # Same wait-for-api entrypoint, same orphaned watchdog — see the note on web.
+    init: true
+    profiles:
+      - bot
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      DISCORD_BOT_TOKEN: "${DISCORD_BOT_TOKEN-}"
+      # Shared with the API (which reads it from .env via env_file); unset
+      # disables the group features (/link, tradelist replies).
+      DISCORD_BOT_API_SECRET: "${DISCORD_BOT_API_SECRET-}"
+      # Unset means log-only: trade-channel scanning logs what it would post
+      # and posts nothing. Set to `reply` to let it answer for real.
+      DISCORD_TRADE_SCAN_MODE: "${DISCORD_TRADE_SCAN_MODE-}"
+      API_INTERNAL_URL: "http://api:3000"
+      SITE_URL: "${SITE_URL}"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "10"
+    restart: unless-stopped
+
+  # Nginx reverse proxy + static asset serving (exposed to host).
+  proxy:
+    image: ghcr.io/openriftapp/openrift-proxy:${IMAGE_TAG:-latest}
+    depends_on:
+      - web
+      - api
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/health || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 30s
+      start_interval: 1s
+    volumes:
+      - ./media:/srv/static/media:ro
+    ports:
+      - "127.0.0.1:${WEB_PORT:-8080}:8080"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "10"
+    restart: unless-stopped

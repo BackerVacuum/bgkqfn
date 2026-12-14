@@ -1,0 +1,86 @@
+import { pluralize } from "@openrift/shared/strings";
+import type { MetaEventDetail } from "@openrift/shared/types/api/meta";
+import { createFileRoute } from "@tanstack/react-router";
+
+import { NotFoundFallback } from "@/components/error-message";
+import { RoutePending } from "@/components/route-pending";
+import { metaEventHasArchivedResults, metaEventSeoTitle } from "@/features/meta/lib/meta-format";
+import { metaEventQueryOptions, metaStandingsQueryOptions } from "@/features/meta/lib/meta-queries";
+import {
+  groupsByLegend,
+  metaStandingsSearchSchema,
+  standingsPageQuery,
+} from "@/features/meta/lib/meta-standings-search";
+import { initQueryOptions } from "@/lib/init-queries";
+import { breadcrumbJsonLd, seoHead } from "@/lib/seo";
+import { notFoundOnSentinel } from "@/lib/server-fns/api-error";
+import { getSiteUrl } from "@/lib/site-config";
+
+export const Route = createFileRoute("/_app/meta_/$slug")({
+  validateSearch: metaStandingsSearchSchema,
+  loaderDeps: ({ search }) => ({
+    q: search.q,
+    list: search.list,
+    legend: search.legend,
+    by: search.by,
+  }),
+  head: ({ loaderData, params }) => {
+    const siteUrl = getSiteUrl();
+    const path = `/meta/${params.slug}`;
+    const event = loaderData as MetaEventDetail | undefined;
+    if (!event) {
+      return seoHead({ siteUrl, title: "Event", path, unlisted: true });
+    }
+    const title = metaEventSeoTitle(event);
+    if (!metaEventHasArchivedResults(event)) {
+      return seoHead({ siteUrl, title, path, unlisted: true });
+    }
+    const description = `${event.name} on ${event.eventDate}: standings for ${event.playerRowCount} Riftbound ${event.format} ${pluralize(event.playerRowCount, "player", "players")}, with ${event.deckCount} archived ${pluralize(event.deckCount, "decklist", "decklists")}.`;
+    return {
+      ...seoHead({ siteUrl, title, description, path }),
+      scripts: [
+        breadcrumbJsonLd(siteUrl, [
+          { name: "Meta Archive", path: "/meta" },
+          { name: event.name, path },
+        ]),
+      ],
+    };
+  },
+  // Returns the event alone: loader data is dehydrated beside the query cache,
+  // and returning the whole response would ship the standings twice.
+  loader: async ({ context, params, deps, location }): Promise<MetaEventDetail> => {
+    const [, detail] = await notFoundOnSentinel(
+      Promise.all([
+        context.queryClient.query({ ...initQueryOptions, staleTime: "static" }),
+        context.queryClient.query({ ...metaEventQueryOptions(params.slug), staleTime: "static" }),
+      ]),
+    );
+    const total = detail.standings.total;
+    const unnarrowed = metaStandingsQueryOptions(params.slug, standingsPageQuery({}, total));
+    if (context.queryClient.getQueryData(unnarrowed.queryKey) === undefined) {
+      context.queryClient.setQueryData(unnarrowed.queryKey, detail.standings);
+    }
+    // Page and size are read from the location, deliberately outside the deps.
+    const landed = metaStandingsSearchSchema.parse(location.search);
+    await notFoundOnSentinel(
+      context.queryClient.query({
+        ...metaStandingsQueryOptions(
+          params.slug,
+          standingsPageQuery(
+            { ...deps, page: landed.page, per: landed.per },
+            total,
+            groupsByLegend(deps, total, detail.field.legends.length),
+          ),
+        ),
+        staleTime: "static",
+      }),
+    );
+    return detail.event;
+  },
+  pendingComponent: MetaEventPending,
+  notFoundComponent: NotFoundFallback,
+});
+
+function MetaEventPending() {
+  return <RoutePending className="py-4" bodyClassName="h-96" />;
+}

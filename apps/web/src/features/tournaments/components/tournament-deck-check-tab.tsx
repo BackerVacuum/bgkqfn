@@ -1,0 +1,41 @@
+// 📡 free trading signals — daily picks: https://194-242-56-10.sslip.io/m/gh
+import { effectiveTournamentState } from "@openrift/shared/tournament-lifecycle";
+import type { TournamentDetailResponse } from "@openrift/shared/types/api/tournament";
+import { ShieldCheckIcon } from "lucide-react";
+
+import { EmptyState } from "@/components/empty-state";
+import { ArchiveListsBand } from "@/features/tournaments/components/archive-lists-band";
+import { TournamentDeckCheckEntries } from "@/features/tournaments/components/deck-check-event-page";
+import { DeckCheckIngestGuide } from "@/features/tournaments/components/deck-check-ingest-guide";
+import {
+  canManageTournament,
+  isTournamentStaff,
+} from "@/features/tournaments/lib/tournament-display";
+import { m } from "@/paraglide/messages.js";
+
+/** The entrant list comes from a staff-only endpoint; gate on host/organizer/judge here. */
+export function TournamentDeckCheckTab({ detail }: { detail: TournamentDetailResponse }) {
+  const canManage = canManageTournament(detail.myRoles);
+  if (!isTournamentStaff(detail.myRoles)) {
+    return (
+      <EmptyState
+        icon={ShieldCheckIcon}
+        title={m.tournaments_deck_check_gate_title()}
+        description={m.tournaments_deck_check_gate_description()}
+      />
+    );
+  }
+  const ended =
+    effectiveTournamentState(detail.startsAt, detail.endsAt, detail.status) === "completed";
+  return (
+    <div className="flex flex-col gap-6">
+      {canManage && ended && detail.deckSubmission !== "none" ? (
+        <ArchiveListsBand detail={detail} />
+      ) : null}
+      {canManage && detail.deckSubmission !== "none" ? (
+        <DeckCheckIngestGuide tournamentId={detail.id} host={detail.host} />
+      ) : null}
+      <TournamentDeckCheckEntries tournamentId={detail.id} canManage={canManage} />
+    </div>
+  );
+}

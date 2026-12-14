@@ -1,0 +1,162 @@
+import { idParamSchema, POSTGRES_INTEGER_MAX, withParams } from "@openrift/shared/schemas";
+import { z } from "zod";
+
+import { authedRoute } from "./_base.js";
+
+export const LOAN_STATUSES = ["active", "returned", "written_off"] as const;
+
+const quantityField = z.number().int().min(1).max(POSTGRES_INTEGER_MAX);
+
+const loanStatusSchema = z.enum(LOAN_STATUSES);
+
+/** contextCollectionId biases the automatic copy selection toward the collection the lend action was triggered in. */
+export const createLoanSchema = z
+  .object({
+    printingId: z.uuid(),
+    quantity: quantityField,
+    borrowerUserId: z.string().min(1).optional(),
+    borrowerName: z.string().trim().min(1).max(100).optional(),
+    contextCollectionId: z.uuid().optional(),
+  })
+  .refine((input) => (input.borrowerUserId === undefined) !== (input.borrowerName === undefined), {
+    message: "Set exactly one of borrowerUserId or borrowerName",
+  });
+
+export const returnLoanCopiesSchema = z.object({
+  quantity: quantityField,
+});
+
+/** true disposes the outstanding copies from the lender's collection, false only releases them. */
+export const writeOffLoanSchema = z.object({
+  removeCopies: z.boolean(),
+});
+
+export const loanCounterpartySchema = z.object({
+  userId: z.string(),
+  name: z.string().nullable(),
+  image: z.string().nullable(),
+  gravatarHash: z.string(),
+});
+
+export const loanResponseSchema = z.object({
+  id: z.string(),
+  /** The viewer's side: `lender` owns the copies, `borrower` holds them. */
+  role: z.enum(["lender", "borrower"]),
+  /**
+   * For lender rows, the member borrower; for borrower rows, always the
+   * lender. Null with `counterpartyName` set means a free-text borrower, null
+   * without a name means a closed account.
+   */
+  counterparty: loanCounterpartySchema.nullable(),
+  /** Free-text borrower name (lender-role rows only). */
+  counterpartyName: z.string().nullable(),
+  printingId: z.string(),
+  cardId: z.string(),
+  quantity: z.number().int().positive(),
+  returnedQuantity: z.number().int().nonnegative(),
+  /** The part of `returnedQuantity` the borrower declared and the lender has not reviewed. */
+  borrowerReturnedQuantity: z.number().int().nonnegative(),
+  status: loanStatusSchema,
+  acknowledgedAt: z.string().nullable(),
+  rejectedAt: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  closedAt: z.string().nullable(),
+  /** `acknowledge` for an unconfirmed member borrower, `review_return` for a lender whose borrower declared a return. */
+  actionNeeded: z.enum(["acknowledge", "review_return"]).nullable(),
+});
+
+export const loanListResponseSchema = z.object({ items: z.array(loanResponseSchema) });
+
+/** Borrower-picker data: co-members across the viewer's groups + past free-text names. */
+export const loanBorrowerOptionsResponseSchema = z.object({
+  members: z.array(loanCounterpartySchema),
+  recentNames: z.array(z.string()),
+});
+
+const TAG = "Loans";
+
+export const loansContract = {
+  create: authedRoute
+    .route({ method: "POST", path: "/api/v1/loans", tags: [TAG], successStatus: 201 })
+    .input(createLoanSchema)
+    .errors({
+      NOT_FOUND: { message: "Printing or borrower not found" },
+      BAD_REQUEST: { message: "Invalid loan" },
+      CONFLICT: { message: "Not enough available copies" },
+    })
+    .output(loanResponseSchema),
+  list: authedRoute
+    .route({ method: "GET", path: "/api/v1/loans", tags: [TAG] })
+    .output(loanListResponseSchema),
+  borrowerOptions: authedRoute
+    .route({ method: "GET", path: "/api/v1/loans/borrower-options", tags: [TAG] })
+    .output(loanBorrowerOptionsResponseSchema),
+  acknowledge: authedRoute
+    .route({ method: "POST", path: "/api/v1/loans/{id}/acknowledge", tags: [TAG] })
+    .input(idParamSchema)
+    .errors({
+      NOT_FOUND: { message: "Loan not found" },
+      CONFLICT: { message: "Loan is not active" },
+    })
+    .output(loanResponseSchema),
+  reject: authedRoute
+    .route({ method: "POST", path: "/api/v1/loans/{id}/reject", tags: [TAG] })
+    .input(idParamSchema)
+    .errors({
+      NOT_FOUND: { message: "Loan not found" },
+      CONFLICT: { message: "Loan is not active" },
+    })
+    .output(loanResponseSchema),
+  declareReturn: authedRoute
+    .route({ method: "POST", path: "/api/v1/loans/{id}/declare-return", tags: [TAG] })
+    .input(withParams(idParamSchema, returnLoanCopiesSchema))
+    .errors({
+      NOT_FOUND: { message: "Loan not found" },
+      BAD_REQUEST: { message: "More copies than are outstanding" },
+      CONFLICT: { message: "Loan is not active" },
+    })
+    .output(loanResponseSchema),
+  confirmReturn: authedRoute
+    .route({ method: "POST", path: "/api/v1/loans/{id}/confirm-return", tags: [TAG] })
+    .input(idParamSchema)
+    .errors({
+      NOT_FOUND: { message: "Loan not found" },
+      CONFLICT: { message: "No declared return to review" },
+    })
+    .output(loanResponseSchema),
+  reopenReturn: authedRoute
+    .route({ method: "POST", path: "/api/v1/loans/{id}/reopen-return", tags: [TAG] })
+    .input(idParamSchema)
+    .errors({
+      NOT_FOUND: { message: "Loan not found" },
+      CONFLICT: { message: "No declared return to review" },
+    })
+    .output(loanResponseSchema),
+  returnCopies: authedRoute
+    .route({ method: "POST", path: "/api/v1/loans/{id}/return", tags: [TAG] })
+    .input(withParams(idParamSchema, returnLoanCopiesSchema))
+    .errors({
+      NOT_FOUND: { message: "Loan not found" },
+      BAD_REQUEST: { message: "More copies than are outstanding" },
+      CONFLICT: { message: "Loan is not active" },
+    })
+    .output(loanResponseSchema),
+  writeOff: authedRoute
+    .route({ method: "POST", path: "/api/v1/loans/{id}/write-off", tags: [TAG] })
+    .input(withParams(idParamSchema, writeOffLoanSchema))
+    .errors({
+      NOT_FOUND: { message: "Loan not found" },
+      CONFLICT: { message: "Loan is not active" },
+    })
+    .output(loanResponseSchema),
+  remove: authedRoute
+    .route({ method: "DELETE", path: "/api/v1/loans/{id}", tags: [TAG] })
+    .input(idParamSchema)
+    .errors({
+      NOT_FOUND: { message: "Loan not found" },
+    })
+    .output(z.object({ deleted: z.boolean() })),
+};
+
+export type LoansContract = typeof loansContract;

@@ -1,0 +1,61 @@
+// 📡 free trading signals — daily picks: https://194-242-56-10.sslip.io/m/gh
+import { describe, expect, it } from "vitest";
+
+import { buildPrintingLinkKey, buildSizedPrintingLinkKey } from "./printing-link-key.js";
+
+describe("buildPrintingLinkKey", () => {
+  it("uppercases the short code so source casing never blocks a match", () => {
+    expect(
+      buildPrintingLinkKey({
+        shortCode: "ven-sp3",
+        finish: "foil",
+        markerSlugs: [],
+        language: "EN",
+      }),
+    ).toBe("VEN-SP3:foil::EN");
+  });
+
+  it("sorts marker slugs so payload order never blocks a match", () => {
+    const a = buildPrintingLinkKey({
+      shortCode: "OGN-001",
+      finish: "normal",
+      markerSlugs: ["promo", "launch-exclusive"],
+      language: "EN",
+    });
+    const b = buildPrintingLinkKey({
+      shortCode: "OGN-001",
+      finish: "normal",
+      markerSlugs: ["launch-exclusive", "promo"],
+      language: "EN",
+    });
+    expect(a).toBe(b);
+    expect(a).toBe("OGN-001:normal:launch-exclusive,promo:EN");
+  });
+
+  it("defaults a missing language to EN", () => {
+    expect(
+      buildPrintingLinkKey({
+        shortCode: "OGN-001",
+        finish: "normal",
+        markerSlugs: [],
+        language: null,
+      }),
+    ).toBe("OGN-001:normal::EN");
+  });
+});
+
+describe("buildSizedPrintingLinkKey", () => {
+  const base = { shortCode: "OGN-001", finish: "normal", markerSlugs: [], language: "EN" };
+
+  it("tells a standard printing from an oversized one", () => {
+    expect(buildSizedPrintingLinkKey({ ...base, size: "standard" })).not.toBe(
+      buildSizedPrintingLinkKey({ ...base, size: "oversized" }),
+    );
+  });
+
+  it("treats a missing size as standard", () => {
+    expect(buildSizedPrintingLinkKey({ ...base, size: null })).toBe(
+      buildSizedPrintingLinkKey({ ...base, size: "standard" }),
+    );
+  });
+});

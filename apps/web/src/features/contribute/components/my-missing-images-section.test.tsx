@@ -1,0 +1,83 @@
+import type { MissingImagePrinting } from "@openrift/shared/contracts/card-submissions";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("@tanstack/react-router", () => ({
+  Link: ({
+    to,
+    params,
+    children,
+    className,
+  }: {
+    to: string;
+    params?: Record<string, string>;
+    children: ReactNode;
+    className?: string;
+  }) => {
+    let path = to;
+    if (params) {
+      for (const [key, value] of Object.entries(params)) {
+        path = path.replace(`$${key}`, value);
+      }
+    }
+    return (
+      <a href={path} className={className}>
+        {children}
+      </a>
+    );
+  },
+}));
+
+const missingImages = vi.hoisted(() => ({ items: [] as MissingImagePrinting[] }));
+
+vi.mock("@/features/contribute/hooks/use-missing-images", () => ({
+  useMyMissingImages: () => ({ data: { items: missingImages.items } }),
+}));
+
+import { MyMissingImagesSection } from "@/features/contribute/components/my-missing-images-section";
+import { initKeys } from "@/lib/query-keys";
+import { stubMissingImagePrinting } from "@/test/factories";
+import { MISSING_IMAGE_ENUMS, stubInitResponse } from "@/test/init-fixtures";
+
+function renderSection(items: MissingImagePrinting[], layout?: "list" | "tiles") {
+  missingImages.items = items;
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(initKeys.all, stubInitResponse(MISSING_IMAGE_ENUMS));
+  return render(
+    <QueryClientProvider client={client}>
+      <MyMissingImagesSection layout={layout} />
+    </QueryClientProvider>,
+  );
+}
+
+describe("MyMissingImagesSection", () => {
+  it("renders nothing when the user owns no card without an image", () => {
+    const { container } = renderSection([]);
+
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it("lists the printings under the section heading", () => {
+    renderSection([stubMissingImagePrinting(1, { cardName: "Ahri, Alluring" })]);
+
+    expect(
+      screen.getByRole("heading", { name: "We don't have a photo for one of your owned cards" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Ahri, Alluring/u })).toHaveAttribute(
+      "href",
+      "/contribute/card/card-1/printing/printing-1/image",
+    );
+  });
+
+  it("renders the tile layout on request", () => {
+    renderSection([stubMissingImagePrinting(1, { cardName: "Ahri, Alluring" })], "tiles");
+
+    expect(screen.getByText("No image yet")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Ahri, Alluring/u })).toHaveAttribute(
+      "href",
+      "/contribute/card/card-1/printing/printing-1/image",
+    );
+  });
+});

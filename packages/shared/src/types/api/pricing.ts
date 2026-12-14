@@ -1,0 +1,54 @@
+// 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+import type {
+  cardmarketSnapshotSchema,
+  cardnexusSnapshotSchema,
+  cardtraderSnapshotSchema,
+  marketplaceLinkSchema,
+  marketplaceLinksResponseSchema,
+  pricesResponseSchema,
+  printingPricesResponseSchema,
+  tcgplayerSnapshotSchema,
+} from "@openrift/shared/contracts/prices";
+import type { z } from "zod";
+
+import type { Marketplace } from "../pricing.js";
+
+/** Integer cents. The currency of each marketplace is in the `currencies` map on {@link PricesResponse}. */
+export type PriceMap = Record<string, Partial<Record<Marketplace, number>>>;
+
+export type PricesResponse = z.infer<typeof pricesResponseSchema>;
+
+/**
+ * Backed by either a {@link PriceMap} (e.g. SSR detail responses) or a
+ * react-query store (the client-side `usePrices()` hook).
+ */
+export interface PriceLookup {
+  get: (printingId: string, marketplace: Marketplace) => number | undefined;
+  has: (printingId: string) => boolean;
+}
+
+export type TcgplayerSnapshot = z.infer<typeof tcgplayerSnapshotSchema>;
+
+export type CardmarketSnapshot = z.infer<typeof cardmarketSnapshotSchema>;
+
+/**
+ * `zeroLow` (cheapest CardTrader Zero seller, the headline price) and `low`
+ * (cheapest across all sellers) may each be null, but never both.
+ */
+export type CardtraderSnapshot = z.infer<typeof cardtraderSnapshotSchema>;
+
+export type CardnexusSnapshot = z.infer<typeof cardnexusSnapshotSchema>;
+
+export type MarketplaceLink = z.infer<typeof marketplaceLinkSchema>;
+
+export type PrintingPricesResponse = z.infer<typeof printingPricesResponseSchema>;
+
+export type MarketplaceLinksResponse = z.infer<typeof marketplaceLinksResponseSchema>;
+
+export type PrintingMarketplaceLinks = MarketplaceLinksResponse["links"][string];
+
+export type AnySnapshot =
+  | TcgplayerSnapshot
+  | CardmarketSnapshot
+  | CardtraderSnapshot
+  | CardnexusSnapshot;

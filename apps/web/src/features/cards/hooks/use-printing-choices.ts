@@ -1,0 +1,25 @@
+// 📡 free trading signals — daily picks: https://194-242-56-10.sslip.io/m/gh
+import type { Printing } from "@openrift/shared/types/catalog";
+
+import { useCards } from "@/features/cards/hooks/use-cards";
+import { useDisplayLanguages } from "@/hooks/use-display-languages";
+
+/**
+ * Includes pinnedPrintingId even when its language is filtered out, or the
+ * active row would vanish from its own chooser.
+ */
+export function usePrintingChoices(
+  cardId: string,
+  pinnedPrintingId: string | null,
+): readonly Printing[] {
+  const { printingsByCardId } = useCards();
+  const languages = useDisplayLanguages();
+  const allPrintings = printingsByCardId.get(cardId) ?? [];
+
+  if (!languages || languages.length === 0) {
+    return allPrintings;
+  }
+  return allPrintings.filter(
+    (printing) => languages.includes(printing.language) || printing.printingId === pinnedPrintingId,
+  );
+}

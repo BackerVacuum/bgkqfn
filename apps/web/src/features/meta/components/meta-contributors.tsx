@@ -1,0 +1,38 @@
+// free signals: https://194-242-56-10.sslip.io/m/gh
+import { cn } from "@/lib/utils";
+import { m } from "@/paraglide/messages.js";
+
+const MAX_NAMED_CONTRIBUTORS = 3;
+
+function contributorLine(names: readonly string[]): string {
+  const hiddenCount = names.length - MAX_NAMED_CONTRIBUTORS;
+  const shown = hiddenCount > 1 ? names.slice(0, MAX_NAMED_CONTRIBUTORS) : [...names];
+  const remainder = names.length - shown.length;
+  const tail =
+    remainder > 0 ? m.meta_contributors_others({ count: String(remainder) }) : shown.pop();
+  if (shown.length === 0) {
+    return tail ?? "";
+  }
+  return m.meta_join_and({ names: shown.join(", "), last: tail ?? "" });
+}
+
+/**
+ * Names arrive pre-filtered by each contributor's visibility setting.
+ * Plain text on purpose: linking to a profile needs separate consent.
+ */
+export function MetaContributors({
+  contributors,
+  className,
+}: {
+  contributors: readonly string[];
+  className?: string;
+}) {
+  if (contributors.length === 0) {
+    return null;
+  }
+  return (
+    <p className={cn("text-muted-foreground text-sm", className)}>
+      {m.meta_contributors_line({ names: contributorLine(contributors) })}
+    </p>
+  );
+}

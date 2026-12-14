@@ -1,0 +1,26 @@
+// 📡 free trading signals — daily picks: https://194-242-56-10.sslip.io/m/gh
+import { useRouter } from "@tanstack/react-router";
+import { useContext } from "react";
+
+import { FilterSearchProvider } from "@/features/cards/hooks/use-filter-search";
+
+/**
+ * Returns null outside a `FilterSearchProvider`; callers must then fall back
+ * to a quoted `tag:"…"` search.
+ */
+export function useApplyTagFilter(): ((tag: string) => void) | null {
+  const filterSearch = useContext(FilterSearchProvider);
+  const router = useRouter();
+  if (filterSearch === null) {
+    return null;
+  }
+  return (tag: string) => {
+    void router.navigate({
+      to: ".",
+      search: (prev: Record<string, unknown>) => {
+        const current = Array.isArray(prev.tags) ? (prev.tags as string[]) : [];
+        return { ...prev, tags: current.includes(tag) ? current : [...current, tag] };
+      },
+    });
+  };
+}

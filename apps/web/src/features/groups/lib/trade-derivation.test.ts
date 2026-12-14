@@ -1,0 +1,970 @@
+// free signals: https://194-242-56-10.sslip.io/m/gh
+import { labelMapOf } from "@openrift/shared/enum-label";
+import type {
+  CardTradeLiveAnnotation,
+  CardTradeResponse,
+} from "@openrift/shared/types/api/card-trade";
+import { describe, expect, it } from "vitest";
+
+import { stubCardTrade, stubPrinting } from "@/test/factories";
+
+import type { MatchCopyDetail, MatchSuggestionFields } from "./trade-derivation";
+import {
+  bucketMemberTrades,
+  collapseTradeAnnotations,
+  countTradeSuggestions,
+  groupSuggestionStripsBySlug,
+  describeCounterpartySource,
+  describeViewerSource,
+  groupTradeAnnotationsByPrinting,
+  groupTradesByCounterparty,
+  liveOnlyMatchRows,
+  liveTradesForCard,
+  matchCopyConditionLabel,
+  matchSuggestionKey,
+  maxTradeQuantity,
+  groupMatchCopyConditions,
+  summarizeMatchCopies,
+  sumTradeValues,
+  tradeGroupKey,
+  tradeSection,
+  tradeStatusLabel,
+  withoutLiveTradeMatches,
+} from "./trade-derivation";
+
+const CONDITION_LABELS = labelMapOf({
+  "near-mint": "Near Mint",
+  played: "Played",
+});
+
+describe("liveTradesForCard", () => {
+  it("finds a live request for any printing of the card", () => {
+    const trades = [
+      stubCardTrade({ id: "a", printingId: "printing-foil" }),
+      stubCardTrade({ id: "b", cardId: "card-2" }),
+    ];
+    expect(liveTradesForCard(trades, "card-1", "incoming").map((trade) => trade.id)).toEqual(["a"]);
+  });
+
+  it("skips the trades a row already shows", () => {
+    const trades = [stubCardTrade({ id: "a" }), stubCardTrade({ id: "b" })];
+    expect(liveTradesForCard(trades, "card-1", "incoming", ["a"]).map((trade) => trade.id)).toEqual(
+      ["b"],
+    );
+  });
+
+  it("ignores closed trades and the other direction", () => {
+    const trades = [
+      stubCardTrade({ id: "a", status: "declined" }),
+      stubCardTrade({ id: "b", role: "giver" }),
+      stubCardTrade({ id: "c", status: "reserved" }),
+    ];
+    expect(liveTradesForCard(trades, "card-1", "incoming").map((trade) => trade.id)).toEqual(["c"]);
+    expect(liveTradesForCard(trades, "card-1", "outgoing").map((trade) => trade.id)).toEqual(["b"]);
+  });
+});
+
+describe("tradeSection", () => {
+  it("buckets a request awaiting the viewer into action-needed", () => {
+    expect(
+      tradeSection(stubCardTrade({ status: "pending", actionNeeded: "accept-or-decline" })),
+    ).toBe("action-needed");
+  });
+
+  it("buckets the viewer's own pending request into active", () => {
+    expect(tradeSection(stubCardTrade({ status: "pending", actionNeeded: "cancel" }))).toBe(
+      "active",
+    );
+  });
+
+  it("buckets an agreed swap into active until the other side settles", () => {
+    expect(tradeSection(stubCardTrade({ status: "reserved", actionNeeded: "settle" }))).toBe(
+      "active",
+    );
+  });
+
+  it("buckets a swap the other side already settled into action-needed", () => {
+    expect(
+      tradeSection(
+        stubCardTrade({
+          status: "reserved",
+          actionNeeded: "settle",
+          counterpartySyncAppliedAt: "2026-08-08T10:00:00.000Z",
+        }),
+      ),
+    ).toBe("action-needed");
+  });
+
+  it("keeps a reserved trade the viewer already settled in active", () => {
+    expect(tradeSection(stubCardTrade({ status: "reserved", actionNeeded: null }))).toBe("active");
+  });
+
+  it("buckets a resolved completed trade into history", () => {
+    expect(tradeSection(stubCardTrade({ status: "completed", actionNeeded: null }))).toBe(
+      "history",
+    );
+  });
+
+  it("buckets terminal trades into history", () => {
+    for (const status of ["declined", "cancelled", "expired"] as const) {
+      expect(tradeSection(stubCardTrade({ status, actionNeeded: null }))).toBe("history");
+    }
+  });
+});
+
+describe("maxTradeQuantity", () => {
+  it("caps at the demand when supply exceeds it (offer more than they want)", () => {
+    expect(maxTradeQuantity(1, 5)).toBe(1);
+  });
+
+  it("caps at the available count when demand exceeds supply", () => {
+    expect(maxTradeQuantity(5, 3)).toBe(3);
+  });
+
+  it("equals the demand when supply covers it", () => {
+    expect(maxTradeQuantity(3, 5)).toBe(3);
+  });
+
+  it("returns 0 when nothing is available", () => {
+    expect(maxTradeQuantity(3, 0)).toBe(0);
+  });
+
+  it("handles the single-copy boundary", () => {
+    expect(maxTradeQuantity(1, 1)).toBe(1);
+  });
+});
+
+describe("describeViewerSource", () => {
+  it("names the wishlist for an incoming card", () => {
+    expect(describeViewerSource("incoming", ["Chase Cards"])).toBe("Your wishlist: Chase Cards");
+  });
+
+  it("names the tradelist for an outgoing card", () => {
+    expect(describeViewerSource("outgoing", ["Spare Foils"])).toBe("Your tradelist: Spare Foils");
+  });
+
+  it("collapses repeated names to a single label", () => {
+    expect(describeViewerSource("incoming", ["Chase Cards", "Chase Cards"])).toBe(
+      "Your wishlist: Chase Cards",
+    );
+  });
+
+  it("counts distinct lists when a group spans several", () => {
+    expect(describeViewerSource("outgoing", ["Binder A", "Binder B"])).toBe("2 of your tradelists");
+  });
+
+  it("returns null when no name is known", () => {
+    expect(describeViewerSource("incoming", [])).toBeNull();
+    expect(describeViewerSource("incoming", [""])).toBeNull();
+  });
+});
+
+describe("describeCounterpartySource", () => {
+  it("names their tradelist for an incoming card", () => {
+    expect(describeCounterpartySource("incoming", ["Spare Foils"])).toBe(
+      "Their tradelist: Spare Foils",
+    );
+  });
+
+  it("names their wishlist for an outgoing card", () => {
+    expect(describeCounterpartySource("outgoing", ["Chase Cards"])).toBe(
+      "Their wishlist: Chase Cards",
+    );
+  });
+
+  it("counts distinct lists when a group spans several", () => {
+    expect(describeCounterpartySource("incoming", ["Binder A", "Binder B"])).toBe(
+      "2 of their tradelists",
+    );
+  });
+
+  it("returns null when no name is known", () => {
+    expect(describeCounterpartySource("outgoing", [])).toBeNull();
+    expect(describeCounterpartySource("outgoing", [""])).toBeNull();
+  });
+});
+
+describe("tradeStatusLabel", () => {
+  it("maps each status to a human label", () => {
+    expect(tradeStatusLabel("pending")).toBe("Pending");
+    expect(tradeStatusLabel("reserved")).toBe("Reserved");
+    expect(tradeStatusLabel("completed")).toBe("Completed");
+    expect(tradeStatusLabel("declined")).toBe("Declined");
+    expect(tradeStatusLabel("cancelled")).toBe("Cancelled");
+    expect(tradeStatusLabel("expired")).toBe("Expired");
+  });
+});
+
+describe("withoutLiveTradeMatches", () => {
+  const match = (counterpartyUserId: string, printingId: string) => ({
+    counterpartyUserId,
+    printingId,
+  });
+
+  it("drops a match with a pending trade for the same member + printing", () => {
+    const matches = [match("user-2", "printing-1")];
+    const trades = [
+      stubCardTrade({
+        status: "pending",
+        printingId: "printing-1",
+        counterparty: {
+          userId: "user-2",
+          name: null,
+          image: null,
+          gravatarHash: "h",
+          contactMethods: [],
+        },
+      }),
+    ];
+    expect(withoutLiveTradeMatches(matches, trades, "incoming")).toEqual([]);
+  });
+
+  it("drops a match with a reserved trade for the same member + printing", () => {
+    const matches = [match("user-2", "printing-1")];
+    const trades = [
+      stubCardTrade({
+        status: "reserved",
+        printingId: "printing-1",
+        counterparty: {
+          userId: "user-2",
+          name: null,
+          image: null,
+          gravatarHash: "h",
+          contactMethods: [],
+        },
+      }),
+    ];
+    expect(withoutLiveTradeMatches(matches, trades, "incoming")).toEqual([]);
+  });
+
+  it("keeps a match when the live trade is for a different printing", () => {
+    const matches = [match("user-2", "printing-1")];
+    const trades = [stubCardTrade({ status: "reserved", printingId: "printing-OTHER" })];
+    expect(withoutLiveTradeMatches(matches, trades, "incoming")).toEqual(matches);
+  });
+
+  it("keeps a match when the live trade is with a different member", () => {
+    const matches = [match("user-2", "printing-1")];
+    const trades = [
+      stubCardTrade({
+        status: "reserved",
+        printingId: "printing-1",
+        counterparty: {
+          userId: "user-99",
+          name: null,
+          image: null,
+          gravatarHash: "h",
+          contactMethods: [],
+        },
+      }),
+    ];
+    expect(withoutLiveTradeMatches(matches, trades, "incoming")).toEqual(matches);
+  });
+
+  it("keeps a match when the only matching trade is terminal", () => {
+    const matches = [match("user-2", "printing-1")];
+    for (const status of ["completed", "declined", "cancelled", "expired"] as const) {
+      const trades = [
+        stubCardTrade({
+          status,
+          printingId: "printing-1",
+          counterparty: {
+            userId: "user-2",
+            name: null,
+            image: null,
+            gravatarHash: "h",
+            contactMethods: [],
+          },
+        }),
+      ];
+      expect(withoutLiveTradeMatches(matches, trades, "incoming")).toEqual(matches);
+    }
+  });
+
+  it("drops a match whose live trade sits in another shared group", () => {
+    const matches = [match("user-2", "printing-1")];
+    const trades = [
+      stubCardTrade({
+        status: "pending",
+        printingId: "printing-1",
+        groupSlug: "other-group",
+        counterparty: {
+          userId: "user-2",
+          name: null,
+          image: null,
+          gravatarHash: "h",
+          contactMethods: [],
+        },
+      }),
+    ];
+    expect(withoutLiveTradeMatches(matches, trades, "incoming")).toEqual([]);
+  });
+
+  it("keeps a match when the live trade runs the other direction", () => {
+    const matches = [match("user-2", "printing-1")];
+    const trades = [
+      stubCardTrade({
+        status: "pending",
+        role: "giver",
+        printingId: "printing-1",
+        counterparty: {
+          userId: "user-2",
+          name: null,
+          image: null,
+          gravatarHash: "h",
+          contactMethods: [],
+        },
+      }),
+    ];
+    expect(withoutLiveTradeMatches(matches, trades, "incoming")).toEqual(matches);
+  });
+
+  it("returns all matches when there are no trades", () => {
+    const matches = [match("user-2", "printing-1"), match("user-3", "printing-2")];
+    expect(withoutLiveTradeMatches(matches, [], "incoming")).toEqual(matches);
+  });
+
+  it("filters only the matches with a live trade, keeping the rest", () => {
+    const matches = [match("user-2", "printing-1"), match("user-3", "printing-2")];
+    const trades = [
+      stubCardTrade({
+        status: "pending",
+        printingId: "printing-1",
+        counterparty: {
+          userId: "user-2",
+          name: null,
+          image: null,
+          gravatarHash: "h",
+          contactMethods: [],
+        },
+      }),
+    ];
+    expect(withoutLiveTradeMatches(matches, trades, "incoming")).toEqual([
+      match("user-3", "printing-2"),
+    ]);
+  });
+});
+
+describe("bucketMemberTrades", () => {
+  const forMember = (userId: string, overrides: Partial<CardTradeResponse> = {}) =>
+    stubCardTrade({
+      ...overrides,
+      counterparty: { userId, name: userId, image: null, gravatarHash: "h", contactMethods: [] },
+    });
+
+  it("keeps only the given member's trades", () => {
+    const buckets = bucketMemberTrades(
+      [
+        forMember("alice", { id: "a1", status: "reserved", actionNeeded: "settle" }),
+        forMember("bob", { id: "b1", status: "reserved", actionNeeded: "settle" }),
+      ],
+      "alice",
+    );
+    expect(buckets.active.map((t) => t.id)).toEqual(["a1"]);
+  });
+
+  it("keeps an agreed swap on the member page as an open trade", () => {
+    const buckets = bucketMemberTrades(
+      [forMember("alice", { id: "r1", status: "reserved", actionNeeded: "settle" })],
+      "alice",
+    );
+    expect(buckets.active.map((t) => t.id)).toEqual(["r1"]);
+    expect(buckets.actionNeeded).toHaveLength(0);
+    expect(buckets.history).toHaveLength(0);
+  });
+
+  it("splits a member's trades across active / action-needed / history", () => {
+    const buckets = bucketMemberTrades(
+      [
+        forMember("alice", { id: "act", status: "pending", actionNeeded: "cancel" }),
+        forMember("alice", { id: "need", status: "pending", actionNeeded: "accept-or-decline" }),
+        forMember("alice", { id: "done", status: "completed", actionNeeded: null }),
+      ],
+      "alice",
+    );
+    expect(buckets.active.map((t) => t.id)).toEqual(["act"]);
+    expect(buckets.actionNeeded.map((t) => t.id)).toEqual(["need"]);
+    expect(buckets.history.map((t) => t.id)).toEqual(["done"]);
+  });
+
+  it("returns empty buckets when the member has no trades", () => {
+    const buckets = bucketMemberTrades([forMember("bob", { id: "b1" })], "alice");
+    expect(buckets.active).toHaveLength(0);
+    expect(buckets.actionNeeded).toHaveLength(0);
+    expect(buckets.history).toHaveLength(0);
+  });
+});
+
+function stubSuggestion(overrides: Partial<MatchSuggestionFields> = {}): MatchSuggestionFields {
+  return {
+    buyEntryKind: "printing",
+    buyEntryId: "entry-1",
+    cardId: "card-1",
+    counterpartyUserId: "user-2",
+    counterpartyListId: "list-1",
+    printingId: "printing-1",
+    ...overrides,
+  };
+}
+
+describe("matchSuggestionKey", () => {
+  it("collapses every printing of a card-level wish from one counterparty into one key", () => {
+    const keyA = matchSuggestionKey("incoming", stubSuggestion({ buyEntryKind: "card" }));
+    const keyB = matchSuggestionKey(
+      "incoming",
+      stubSuggestion({ buyEntryKind: "card", printingId: "printing-2", counterpartyListId: "l2" }),
+    );
+    expect(keyA).toBe(keyB);
+  });
+
+  it("keeps printing-level wishes apart per printing and source list", () => {
+    const base = stubSuggestion();
+    expect(matchSuggestionKey("incoming", base)).not.toBe(
+      matchSuggestionKey("incoming", stubSuggestion({ printingId: "printing-2" })),
+    );
+    expect(matchSuggestionKey("incoming", base)).not.toBe(
+      matchSuggestionKey("incoming", stubSuggestion({ counterpartyListId: "list-2" })),
+    );
+  });
+
+  it("separates the same row by direction and counterparty", () => {
+    const base = stubSuggestion();
+    expect(matchSuggestionKey("incoming", base)).not.toBe(matchSuggestionKey("outgoing", base));
+    expect(matchSuggestionKey("incoming", base)).not.toBe(
+      matchSuggestionKey("incoming", stubSuggestion({ counterpartyUserId: "user-3" })),
+    );
+  });
+});
+
+describe("countTradeSuggestions", () => {
+  it("returns 0 for no matches", () => {
+    expect(countTradeSuggestions([], [])).toBe(0);
+  });
+
+  it("counts many copies of the same printing wish as one suggestion", () => {
+    const copies = [stubSuggestion(), stubSuggestion(), stubSuggestion()];
+    expect(countTradeSuggestions(copies, [])).toBe(1);
+  });
+
+  it("counts a card-level wish fillable by several printings as one suggestion", () => {
+    const variants = [
+      stubSuggestion({ buyEntryKind: "card" }),
+      stubSuggestion({ buyEntryKind: "card", printingId: "printing-2" }),
+      stubSuggestion({ buyEntryKind: "card", printingId: "printing-3" }),
+    ];
+    expect(countTradeSuggestions(variants, [])).toBe(1);
+  });
+
+  it("counts both directions separately, even for identical rows", () => {
+    const row = stubSuggestion();
+    expect(countTradeSuggestions([row], [row])).toBe(2);
+  });
+
+  it("counts distinct wishes, counterparties, and lists separately", () => {
+    const incoming = [
+      stubSuggestion(),
+      stubSuggestion({ buyEntryId: "entry-2", printingId: "printing-2" }),
+      stubSuggestion({ counterpartyUserId: "user-3" }),
+      stubSuggestion({ counterpartyListId: "list-2" }),
+    ];
+    expect(countTradeSuggestions(incoming, [])).toBe(4);
+  });
+});
+
+function stubCounterparty(
+  userId: string | null,
+  name: string | null,
+): CardTradeResponse["counterparty"] {
+  return { userId, name, image: null, gravatarHash: `${userId}-hash`, contactMethods: [] };
+}
+
+describe("groupSuggestionStripsBySlug", () => {
+  it("splits each group's suggestions by direction, keyed by slug", () => {
+    const strips = groupSuggestionStripsBySlug(
+      [
+        { slug: "tuesday-crew", incoming: [stubSuggestion(), stubSuggestion()], outgoing: [] },
+        {
+          slug: "store-league",
+          incoming: [],
+          outgoing: [stubSuggestion({ buyEntryId: "entry-2", printingId: "printing-2" })],
+        },
+      ],
+      [],
+    );
+    expect(strips.get("tuesday-crew")).toEqual({
+      incoming: { count: 1, printingIds: ["printing-1"] },
+      outgoing: { count: 0, printingIds: [] },
+    });
+    expect(strips.get("store-league")).toEqual({
+      incoming: { count: 0, printingIds: [] },
+      outgoing: { count: 1, printingIds: ["printing-2"] },
+    });
+  });
+
+  it("counts a suggestion two groups both reach in both of them", () => {
+    const row = stubSuggestion();
+    const strips = groupSuggestionStripsBySlug(
+      [
+        { slug: "tuesday-crew", incoming: [row], outgoing: [] },
+        { slug: "store-league", incoming: [row], outgoing: [] },
+      ],
+      [],
+    );
+    expect(strips.get("tuesday-crew")?.incoming.count).toBe(1);
+    expect(strips.get("store-league")?.incoming.count).toBe(1);
+  });
+
+  it("keeps one thumb per printing when several members offer the same card", () => {
+    const strips = groupSuggestionStripsBySlug(
+      [
+        {
+          slug: "tuesday-crew",
+          incoming: [
+            stubSuggestion({ counterpartyUserId: "user-2" }),
+            stubSuggestion({ counterpartyUserId: "user-3" }),
+          ],
+          outgoing: [],
+        },
+      ],
+      [],
+    );
+    expect(strips.get("tuesday-crew")?.incoming).toEqual({
+      count: 2,
+      printingIds: ["printing-1"],
+    });
+  });
+
+  it("drops suggestions a live trade has taken over", () => {
+    const strips = groupSuggestionStripsBySlug(
+      [{ slug: "tuesday-crew", incoming: [stubSuggestion()], outgoing: [] }],
+      [
+        stubCardTrade({
+          status: "pending",
+          printingId: "printing-1",
+          counterparty: stubCounterparty("user-2", "Ashe"),
+        }),
+      ],
+    );
+    expect(strips.get("tuesday-crew")?.incoming).toEqual({ count: 0, printingIds: [] });
+  });
+
+  it("returns no entry for a group with no panels yet", () => {
+    expect(groupSuggestionStripsBySlug([], []).get("tuesday-crew")).toBeUndefined();
+  });
+});
+
+describe("groupTradesByCounterparty", () => {
+  it("groups trades by counterparty, preserving input order within a group", () => {
+    const alice1 = stubCardTrade({ id: "a1", counterparty: stubCounterparty("alice", "Alice") });
+    const alice2 = stubCardTrade({ id: "a2", counterparty: stubCounterparty("alice", "Alice") });
+    const bob = stubCardTrade({ id: "b1", counterparty: stubCounterparty("bob", "Bob") });
+
+    const groups = groupTradesByCounterparty([alice1, bob, alice2]);
+
+    const alice = groups.find((group) => group.counterparty.userId === "alice");
+    expect(alice?.trades.map((trade) => trade.id)).toEqual(["a1", "a2"]);
+  });
+
+  it("orders groups by trade count descending, then by name", () => {
+    const trades = [
+      stubCardTrade({ id: "z1", counterparty: stubCounterparty("zoe", "Zoe") }),
+      stubCardTrade({ id: "a1", counterparty: stubCounterparty("alice", "Alice") }),
+      stubCardTrade({ id: "a2", counterparty: stubCounterparty("alice", "Alice") }),
+      stubCardTrade({ id: "m1", counterparty: stubCounterparty("mia", "Mia") }),
+    ];
+
+    const groups = groupTradesByCounterparty(trades);
+
+    expect(groups.map((group) => group.counterparty.userId)).toEqual(["alice", "mia", "zoe"]);
+  });
+
+  it("returns an empty array for no trades", () => {
+    expect(groupTradesByCounterparty([])).toEqual([]);
+  });
+
+  it("keeps two deleted counterparties with different names apart", () => {
+    const gone1 = stubCardTrade({ id: "g1", counterparty: stubCounterparty(null, "Ekko") });
+    const gone2 = stubCardTrade({ id: "g2", counterparty: stubCounterparty(null, "Jinx") });
+
+    const groups = groupTradesByCounterparty([gone1, gone2]);
+
+    expect(groups).toHaveLength(2);
+    expect(groups.flatMap((group) => group.trades.map((trade) => trade.id)).toSorted()).toEqual([
+      "g1",
+      "g2",
+    ]);
+  });
+});
+
+describe("tradeGroupKey", () => {
+  it("identifies a live group by its id", () => {
+    expect(tradeGroupKey(stubCardTrade({ groupId: "group-7", groupName: "Rift Runners" }))).toBe(
+      "group-7",
+    );
+  });
+
+  it("falls back to the snapshotted name once the group is deleted", () => {
+    const key = tradeGroupKey(stubCardTrade({ groupId: null, groupName: "Rift Runners" }));
+    expect(key).not.toBe("group-7");
+    expect(key).toContain("Rift Runners");
+  });
+
+  it("keeps a deleted group apart from a live one of the same name", () => {
+    const live = tradeGroupKey(stubCardTrade({ groupId: "group-7", groupName: "Rift Runners" }));
+    const deleted = tradeGroupKey(stubCardTrade({ groupId: null, groupName: "Rift Runners" }));
+    expect(live).not.toBe(deleted);
+  });
+
+  it("tells two deleted groups with different names apart", () => {
+    const a = tradeGroupKey(stubCardTrade({ groupId: null, groupName: "Rift Runners" }));
+    const b = tradeGroupKey(stubCardTrade({ groupId: null, groupName: "Bandle Crew" }));
+    expect(a).not.toBe(b);
+  });
+
+  it("collapses two deleted groups that shared a name, which is the accepted trade-off", () => {
+    const a = tradeGroupKey(stubCardTrade({ groupId: null, groupName: "Playtest" }));
+    const b = tradeGroupKey(stubCardTrade({ groupId: null, groupName: "Playtest" }));
+    expect(a).toBe(b);
+  });
+});
+
+describe("sumTradeValues", () => {
+  const price = (map: Record<string, number>) => (printingId: string) => map[printingId];
+
+  it("splits value by direction: receiver into get, giver into give", () => {
+    const trades = [
+      stubCardTrade({ role: "receiver", printingId: "p1", quantity: 2 }),
+      stubCardTrade({ role: "giver", printingId: "p2", quantity: 1 }),
+    ];
+
+    const split = sumTradeValues(trades, price({ p1: 5, p2: 3 }));
+
+    expect(split).toEqual({
+      get: { value: 10, priced: 2, unpriced: 0 },
+      give: { value: 3, priced: 1, unpriced: 0 },
+    });
+  });
+
+  it("counts unpriced copies beside each side's value", () => {
+    const trades = [
+      stubCardTrade({ role: "receiver", printingId: "p1", quantity: 2 }),
+      stubCardTrade({ role: "receiver", printingId: "p2", quantity: 4 }),
+    ];
+
+    const split = sumTradeValues(trades, price({ p1: 5 }));
+
+    expect(split).toEqual({
+      get: { value: 10, priced: 2, unpriced: 4 },
+      give: { value: 0, priced: 0, unpriced: 0 },
+    });
+  });
+
+  it("returns an all-empty split for no trades", () => {
+    expect(sumTradeValues([], price({}))).toEqual({
+      get: { value: 0, priced: 0, unpriced: 0 },
+      give: { value: 0, priced: 0, unpriced: 0 },
+    });
+  });
+});
+
+describe("matchCopyConditionLabel and summarizeMatchCopies", () => {
+  const LABELS = {
+    conditions: CONDITION_LABELS,
+    graders: labelMapOf({ psa: "PSA" }),
+  };
+  const copy = (overrides: Partial<MatchCopyDetail> = {}): MatchCopyDetail => ({
+    condition: null,
+    grader: null,
+    grade: null,
+    notesPublic: null,
+    ...overrides,
+  });
+  const labelOf = (detail: MatchCopyDetail) => matchCopyConditionLabel(detail, LABELS);
+
+  it("labels a graded copy by grader + grade and a raw copy by condition", () => {
+    expect(labelOf(copy({ grader: "psa", grade: 9.5 }))).toBe("PSA 9.5");
+    expect(labelOf(copy({ condition: "near-mint" }))).toBe("Near Mint");
+    expect(labelOf(copy())).toBeNull();
+  });
+
+  it("returns no summary for an all-unrecorded stack", () => {
+    expect(summarizeMatchCopies([copy(), copy()], labelOf)).toEqual({
+      conditions: null,
+      notes: [],
+    });
+  });
+
+  it("counts repeated labels and singles out unique ones, grades included", () => {
+    expect(
+      summarizeMatchCopies(
+        [
+          copy({ condition: "near-mint" }),
+          copy({ condition: "near-mint" }),
+          copy({ grader: "psa", grade: 9 }),
+        ],
+        labelOf,
+      ).conditions,
+    ).toBe("Near Mint ×2 · PSA 9");
+  });
+
+  it("appends unrecorded copies only when they sit next to recorded ones", () => {
+    expect(
+      summarizeMatchCopies([copy({ condition: "played" }), copy(), copy()], labelOf).conditions,
+    ).toBe("Played · not recorded ×2");
+  });
+
+  it("dedupes public notes and drops empty or whitespace-only ones", () => {
+    expect(
+      summarizeMatchCopies(
+        [
+          copy({ notesPublic: "corner wear" }),
+          copy({ notesPublic: "corner wear" }),
+          copy({ notesPublic: "  " }),
+          copy({ notesPublic: "shiny back" }),
+        ],
+        labelOf,
+      ).notes,
+    ).toEqual(["corner wear", "shiny back"]);
+  });
+
+  it("handles an empty copies array", () => {
+    expect(summarizeMatchCopies([], labelOf)).toEqual({ conditions: null, notes: [] });
+  });
+});
+
+function annotation(overrides: Partial<CardTradeLiveAnnotation> = {}): CardTradeLiveAnnotation {
+  return {
+    printingId: "printing-1",
+    role: "giver",
+    phase: "asked",
+    tradeCount: 1,
+    quantity: 1,
+    ...overrides,
+  };
+}
+
+describe("groupTradeAnnotationsByPrinting", () => {
+  it("returns an empty map for no annotations", () => {
+    expect(groupTradeAnnotationsByPrinting([]).size).toBe(0);
+  });
+
+  it("keys by printing id", () => {
+    const map = groupTradeAnnotationsByPrinting([
+      annotation({ printingId: "printing-1" }),
+      annotation({ printingId: "printing-2" }),
+    ]);
+    expect([...map.keys()]).toEqual(["printing-1", "printing-2"]);
+  });
+
+  it("keeps every annotation on one printing, in input order", () => {
+    const map = groupTradeAnnotationsByPrinting([
+      annotation({ phase: "asked", tradeCount: 2 }),
+      annotation({ phase: "reserved" }),
+      annotation({ phase: "offered" }),
+    ]);
+    expect(map.get("printing-1")?.map((entry) => entry.phase)).toEqual([
+      "asked",
+      "reserved",
+      "offered",
+    ]);
+  });
+
+  it("drops the receiver side when the same printing also has a giver side", () => {
+    const map = groupTradeAnnotationsByPrinting([
+      annotation({ role: "receiver", phase: "asked" }),
+      annotation({ role: "giver", phase: "reserved" }),
+    ]);
+    expect(map.get("printing-1")).toEqual([annotation({ role: "giver", phase: "reserved" })]);
+  });
+
+  it("keeps a receiver-only printing untouched", () => {
+    const map = groupTradeAnnotationsByPrinting([
+      annotation({ role: "receiver", phase: "offered" }),
+      annotation({ role: "receiver", phase: "asked" }),
+    ]);
+    expect(map.get("printing-1")).toHaveLength(2);
+  });
+
+  it("suppresses per printing, not across the whole list", () => {
+    const map = groupTradeAnnotationsByPrinting([
+      annotation({ printingId: "printing-1", role: "giver", phase: "reserved" }),
+      annotation({ printingId: "printing-1", role: "receiver", phase: "asked" }),
+      annotation({ printingId: "printing-2", role: "receiver", phase: "asked" }),
+    ]);
+    expect(map.get("printing-1")?.map((entry) => entry.role)).toEqual(["giver"]);
+    expect(map.get("printing-2")?.map((entry) => entry.role)).toEqual(["receiver"]);
+  });
+
+  it("does not mutate the input array", () => {
+    const input = [
+      annotation({ role: "receiver", phase: "asked" }),
+      annotation({ role: "giver", phase: "reserved" }),
+    ];
+    groupTradeAnnotationsByPrinting(input);
+    expect(input).toHaveLength(2);
+  });
+});
+
+describe("collapseTradeAnnotations", () => {
+  it("returns null for an empty list", () => {
+    expect(collapseTradeAnnotations([])).toBeNull();
+  });
+
+  it("returns the only annotation unchanged", () => {
+    expect(collapseTradeAnnotations([annotation({ phase: "offered", quantity: 3 })])).toEqual(
+      annotation({ phase: "offered", quantity: 3 }),
+    );
+  });
+
+  it("picks reserved over offered and asked, the top of the ladder", () => {
+    expect(
+      collapseTradeAnnotations([
+        annotation({ phase: "asked" }),
+        annotation({ phase: "offered" }),
+        annotation({ phase: "reserved" }),
+      ])?.phase,
+    ).toBe("reserved");
+  });
+
+  it("picks reserved over offered and asked", () => {
+    expect(
+      collapseTradeAnnotations([
+        annotation({ phase: "offered" }),
+        annotation({ phase: "asked" }),
+        annotation({ phase: "reserved" }),
+      ])?.phase,
+    ).toBe("reserved");
+  });
+
+  it("picks offered over asked", () => {
+    expect(
+      collapseTradeAnnotations([annotation({ phase: "asked" }), annotation({ phase: "offered" })])
+        ?.phase,
+    ).toBe("offered");
+  });
+
+  it("keeps the winning bucket's own counts rather than summing the side", () => {
+    expect(
+      collapseTradeAnnotations([
+        annotation({ phase: "asked", tradeCount: 2, quantity: 3 }),
+        annotation({ phase: "reserved", tradeCount: 1, quantity: 4 }),
+      ]),
+    ).toEqual(annotation({ phase: "reserved", tradeCount: 1, quantity: 4 }));
+  });
+
+  it("reports only the winning side when both are present", () => {
+    expect(
+      collapseTradeAnnotations([
+        annotation({ role: "giver", phase: "reserved", tradeCount: 1, quantity: 2 }),
+        annotation({ role: "receiver", phase: "asked", tradeCount: 5, quantity: 9 }),
+      ]),
+    ).toEqual(annotation({ role: "giver", phase: "reserved", tradeCount: 1, quantity: 2 }));
+  });
+
+  it("prefers the viewer's own copies when both sides sit at the same phase", () => {
+    expect(
+      collapseTradeAnnotations([
+        annotation({ role: "receiver", phase: "reserved" }),
+        annotation({ role: "giver", phase: "reserved" }),
+      ])?.role,
+    ).toBe("giver");
+  });
+
+  it("collapses each printing of a grouped map independently", () => {
+    const map = groupTradeAnnotationsByPrinting([
+      annotation({ printingId: "printing-1", phase: "asked", tradeCount: 2, quantity: 2 }),
+      annotation({ printingId: "printing-1", phase: "reserved", tradeCount: 1, quantity: 1 }),
+      annotation({ printingId: "printing-2", role: "receiver", phase: "offered", quantity: 6 }),
+    ]);
+    expect(collapseTradeAnnotations(map.get("printing-1") ?? [])).toEqual(
+      annotation({ printingId: "printing-1", phase: "reserved", tradeCount: 1, quantity: 1 }),
+    );
+    expect(collapseTradeAnnotations(map.get("printing-2") ?? [])).toEqual(
+      annotation({ printingId: "printing-2", role: "receiver", phase: "offered", quantity: 6 }),
+    );
+  });
+});
+
+describe("groupMatchCopyConditions", () => {
+  const copy = (overrides: Partial<MatchCopyDetail> = {}): MatchCopyDetail => ({
+    condition: null,
+    grader: null,
+    grade: null,
+    notesPublic: null,
+    ...overrides,
+  });
+  const labelOf = (detail: MatchCopyDetail) =>
+    detail.condition === null
+      ? null
+      : { short: detail.condition.toUpperCase(), full: detail.condition };
+
+  it("counts copies per condition in first-seen order", () => {
+    expect(
+      groupMatchCopyConditions(
+        [copy({ condition: "nm" }), copy({ condition: "lp" }), copy({ condition: "nm" })],
+        labelOf,
+      ),
+    ).toEqual([
+      { short: "NM", full: "nm", count: 2 },
+      { short: "LP", full: "lp", count: 1 },
+    ]);
+  });
+
+  it("leaves out unrecorded copies", () => {
+    expect(groupMatchCopyConditions([copy(), copy({ condition: "nm" })], labelOf)).toEqual([
+      { short: "NM", full: "nm", count: 1 },
+    ]);
+    expect(groupMatchCopyConditions([copy()], labelOf)).toEqual([]);
+  });
+});
+
+describe("liveOnlyMatchRows", () => {
+  const printing = stubPrinting({ printingId: "printing-1" });
+  const printingOf = () => printing;
+
+  it("keeps a reserved request the server netted out of the matches", () => {
+    const rows = liveOnlyMatchRows(
+      [stubCardTrade({ status: "reserved", quantity: 2 })],
+      [],
+      "incoming",
+      printingOf,
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      counterpartyUserId: "user-2",
+      printingId: "printing-1",
+      buyQuantity: 2,
+      groupSlug: "the-group",
+      liveOnly: true,
+    });
+    expect(
+      countTradeSuggestions(
+        withoutLiveTradeMatches(rows, [stubCardTrade({ status: "reserved" })], "incoming"),
+        [],
+      ),
+    ).toBe(0);
+  });
+
+  it("keeps an offer of the giver's only copy on the outgoing side", () => {
+    const offer = stubCardTrade({ role: "giver", initiator: "giver" });
+    expect(liveOnlyMatchRows([offer], [], "outgoing", printingOf)).toHaveLength(1);
+    expect(liveOnlyMatchRows([offer], [], "incoming", printingOf)).toEqual([]);
+  });
+
+  it("adds nothing when a match row already carries the trade", () => {
+    expect(
+      liveOnlyMatchRows(
+        [stubCardTrade()],
+        [{ counterpartyUserId: "user-2", printingId: "printing-1" }],
+        "incoming",
+        printingOf,
+      ),
+    ).toEqual([]);
+  });
+
+  it("adds nothing for a closed trade", () => {
+    expect(
+      liveOnlyMatchRows([stubCardTrade({ status: "declined" })], [], "incoming", printingOf),
+    ).toEqual([]);
+  });
+});

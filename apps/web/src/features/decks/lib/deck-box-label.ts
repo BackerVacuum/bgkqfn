@@ -1,0 +1,39 @@
+// free signals: https://194-242-56-10.sslip.io/m/gh
+import { m } from "@/paraglide/messages.js";
+
+interface NamedDeck {
+  name: string;
+}
+
+/**
+ * Two decks are both named; beyond that the count carries more than a
+ * truncated list would.
+ */
+export function deckBoxLabel(homeDecks: readonly NamedDeck[]): string | undefined {
+  const [first, second] = homeDecks;
+  if (!first) {
+    return undefined;
+  }
+  if (!second) {
+    return m.decks_overview_box_label_one({ name: first.name });
+  }
+  if (homeDecks.length === 2) {
+    return m.decks_overview_box_label_two({ first: first.name, second: second.name });
+  }
+  return m.decks_overview_box_label_many({ count: homeDecks.length });
+}
+
+export function sharedBoxWarning(
+  collectionName: string,
+  otherDecks: readonly NamedDeck[],
+): string | undefined {
+  const [first] = otherDecks;
+  if (!first) {
+    return undefined;
+  }
+  return m.decks_overview_box_shared({
+    collection: collectionName,
+    deck: first.name,
+    count: otherDecks.length,
+  });
+}

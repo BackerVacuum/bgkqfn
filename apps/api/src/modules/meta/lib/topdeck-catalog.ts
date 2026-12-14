@@ -1,0 +1,262 @@
+// 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+import type { DeckZone } from "@openrift/shared/types/enums";
+import { WellKnown } from "@openrift/shared/well-known";
+import { inferZone } from "@openrift/shared/zone-inference";
+
+import { stableKey } from "../../../lib/hash.js";
+import { coord, count, record, text } from "../../../lib/json-coerce.js";
+import { META_NAME_MAX, META_PLAYER_NAME_MAX } from "../../../lib/meta-name-limits.js";
+import { countryFromAddress } from "./meta-event-classify.js";
+
+/**
+ * Reading topdeck.gg's tournament search into the shapes `topdeck_*` stores.
+ * One body carries the tournament, its standings and every submitted list, so
+ * unlike the other two sources there is nothing here to queue.
+ */
+
+export function topdeckEventUrl(tid: string): string {
+  return `https://topdeck.gg/event/${tid}`;
+}
+
+export const TOPDECK_GAME = "Riftbound";
+
+/** Anything but the source's constructed word skips deck validation: a sealed list is not a constructed deck. */
+export function topdeckFormat(sourceFormat: string): string {
+  return sourceFormat.toLowerCase() === "constructed"
+    ? WellKnown.deckFormat.CONSTRUCTED
+    : WellKnown.deckFormat.FREEFORM;
+}
+
+/** The source's `startDate`, unix seconds. */
+function instant(value: unknown): Date | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return null;
+  }
+  const date = new Date(value * 1000);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+export interface TopdeckEventProjection {
+  tid: string;
+  name: string;
+  format: string;
+  startAt: Date;
+  swissRounds: number | null;
+  topCut: number | null;
+  playerCount: number | null;
+  isTeamEvent: boolean;
+  teamSize: number | null;
+  city: string | null;
+  state: string | null;
+  country: string | null;
+  address: string | null;
+  longitude: number | null;
+  latitude: number | null;
+  contentHash: string;
+}
+
+/** Stable over the projection's own field order, so reordered JSON is not a change. */
+export function topdeckContentHash(fields: Omit<TopdeckEventProjection, "contentHash">): string {
+  const parts = [
+    fields.name,
+    fields.format,
+    String(fields.startAt.getTime()),
+    fields.swissRounds === null ? "" : String(fields.swissRounds),
+    fields.topCut === null ? "" : String(fields.topCut),
+    fields.playerCount === null ? "" : String(fields.playerCount),
+    String(fields.isTeamEvent),
+    fields.teamSize === null ? "" : String(fields.teamSize),
+    fields.city ?? "",
+    fields.state ?? "",
+    fields.country ?? "",
+    fields.address ?? "",
+    fields.longitude === null ? "" : String(fields.longitude),
+    fields.latitude === null ? "" : String(fields.latitude),
+  ];
+  return stableKey(parts, 32);
+}
+
+const MAX_ADDRESS = 500;
+
+export interface TopdeckStandingProjection {
+  playerKey: string;
+  sourcePlayerId: string | null;
+  playerName: string;
+  rank: number;
+  wins: number | null;
+  losses: number | null;
+  draws: number | null;
+  legendName: string | null;
+  sourceDeckId: string | null;
+  deckSections: Record<string, unknown> | null;
+}
+
+export interface TopdeckDeckLine {
+  lineNumber: number;
+  zone: DeckZone;
+  quantity: number;
+  cardName: string;
+}
+
+export interface TopdeckTournamentProjection {
+  event: TopdeckEventProjection;
+  standings: TopdeckStandingProjection[];
+}
+
+/** The deck key, since the source publishes the list inline and names no id. */
+export function topdeckDeckId(tid: string, playerKey: string): string {
+  return `${tid}:${playerKey}`;
+}
+
+function playerKeyOf(
+  sourcePlayerId: string | null,
+  playerName: string,
+  seenNames: Map<string, number>,
+): string {
+  if (sourcePlayerId !== null) {
+    return `u${sourcePlayerId}`;
+  }
+  const occurrence = (seenNames.get(playerName) ?? 0) + 1;
+  seenNames.set(playerName, occurrence);
+  return `n${playerName}#${occurrence}`;
+}
+
+function projectStandings(raw: unknown, tid: string): TopdeckStandingProjection[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const seenNames = new Map<string, number>();
+  const rows: TopdeckStandingProjection[] = [];
+  for (const entry of raw) {
+    const row = record(entry);
+    const playerName = row === null ? null : text(row.name);
+    if (row === null || playerName === null) {
+      continue;
+    }
+    const sourcePlayerId = text(row.id);
+    const trimmedName = playerName.slice(0, META_PLAYER_NAME_MAX);
+    const playerKey = playerKeyOf(sourcePlayerId, trimmedName, seenNames);
+    const deckSections = record(row.deckObj);
+    rows.push({
+      playerKey,
+      sourcePlayerId,
+      playerName: trimmedName,
+      // The payload orders the field by finish, so the position is the standing.
+      rank: rows.length + 1,
+      wins: count(row.wins),
+      losses: count(row.losses),
+      draws: count(row.draws),
+      legendName: text(row.leader),
+      sourceDeckId: deckSections === null ? null : topdeckDeckId(tid, playerKey),
+      deckSections,
+    });
+  }
+  return rows;
+}
+
+/** Null when the tournament carries no usable id, name, start or format. */
+export function projectTournament(raw: unknown): TopdeckTournamentProjection | null {
+  const row = record(raw);
+  if (row === null) {
+    return null;
+  }
+  const tid = text(row.TID);
+  const name = text(row.tournamentName);
+  const startAt = instant(row.startDate);
+  const format = text(row.format);
+  if (tid === null || name === null || startAt === null || format === null) {
+    return null;
+  }
+  const standings = projectStandings(row.standings, tid);
+  const eventData = record(row.eventData) ?? {};
+  const address = text(eventData.address);
+  const fields = {
+    tid,
+    name: name.slice(0, META_NAME_MAX),
+    format,
+    startAt,
+    swissRounds: count(row.swissNum),
+    topCut: count(row.topCut),
+    playerCount: standings.length,
+    isTeamEvent: row.isTeamEvent === true,
+    teamSize: count(row.teamSize),
+    city: text(eventData.city),
+    state: text(eventData.state),
+    // The source names the country in full where it names one at all, so both
+    // it and the address go through the same trailing-name reader.
+    country: countryFromAddress(text(eventData.country)) ?? countryFromAddress(address),
+    address: address === null ? null : address.slice(0, MAX_ADDRESS),
+    longitude: coord(eventData.lng),
+    latitude: coord(eventData.lat),
+  };
+  return { event: { ...fields, contentHash: topdeckContentHash(fields) }, standings };
+}
+
+const ZONE_BY_SECTION: ReadonlyMap<string, DeckZone> = new Map([
+  ["legend", WellKnown.deckZone.LEGEND],
+  ["champion", WellKnown.deckZone.CHAMPION],
+  ["runes", WellKnown.deckZone.RUNES],
+  ["rune pool", WellKnown.deckZone.RUNES],
+  ["battlefields", WellKnown.deckZone.BATTLEFIELD],
+  ["sideboard", WellKnown.deckZone.SIDEBOARD],
+]);
+
+const METADATA_SECTION = "metadata";
+
+const SHORT_CODE = /^[A-Z]{2,4}-\d{1,4}[a-z]?$/u;
+
+/** Every `short_code` a set of decks names, for one bridge query per pass. */
+export function referencedShortCodes(standings: readonly TopdeckStandingProjection[]): string[] {
+  const codes = new Set<string>();
+  for (const standing of standings) {
+    for (const [section, cards] of Object.entries(standing.deckSections ?? {})) {
+      const entries = section === METADATA_SECTION ? null : record(cards);
+      for (const meta of Object.values(entries ?? {})) {
+        const id = text(record(meta)?.id);
+        if (id !== null && SHORT_CODE.test(id)) {
+          codes.add(id);
+        }
+      }
+    }
+  }
+  return [...codes];
+}
+
+/**
+ * A resolved `short_code` supplies our catalogue's spelling; an unresolved
+ * entry keeps the source's own spelling for promotion to match.
+ */
+export function projectTopdeckDeckLines(
+  sections: Record<string, unknown>,
+  bridge: ReadonlyMap<string, { cardId: string; name: string; type: string }>,
+): TopdeckDeckLine[] {
+  const lines: TopdeckDeckLine[] = [];
+  for (const [section, cards] of Object.entries(sections)) {
+    if (section === METADATA_SECTION) {
+      continue;
+    }
+    const entries = record(cards);
+    if (entries === null) {
+      continue;
+    }
+    const sectionZone = ZONE_BY_SECTION.get(section.toLowerCase());
+    for (const [cardName, meta] of Object.entries(entries)) {
+      const quantity = count(record(meta)?.count);
+      const name = text(cardName);
+      if (quantity === null || quantity === 0 || name === null) {
+        continue;
+      }
+      const shortCode = text(record(meta)?.id);
+      const resolved = shortCode === null ? undefined : bridge.get(shortCode);
+      lines.push({
+        lineNumber: lines.length,
+        zone:
+          sectionZone ??
+          (resolved ? inferZone([resolved.type], [], "mainDeck") : WellKnown.deckZone.MAIN),
+        quantity,
+        cardName: resolved?.name ?? name,
+      });
+    }
+  }
+  return lines;
+}

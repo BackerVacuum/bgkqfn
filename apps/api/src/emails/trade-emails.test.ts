@@ -1,0 +1,712 @@
+// 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+import { describe, expect, it } from "vitest";
+
+import {
+  buildCoalescedTradeRequestsEmail,
+  buildTradeMatchDigestEmail,
+  buildTradeRequestEmail,
+  buildTradeStatusUpdateEmail,
+} from "./trade-emails.js";
+
+const REQUEST_BASE = {
+  locale: "en",
+  recipientName: "Riven",
+  initiatorName: "Garen",
+  cardName: "Azir, Emperor of the Sands",
+  quantity: 1,
+  sheetUrl: "https://openrift.app/trades/user-garen",
+  unsubscribeUrl: "https://openrift.app/api/v1/unsubscribe?token=abc",
+} as const;
+
+describe("buildTradeRequestEmail", () => {
+  it("phrases a receiver-initiated request as 'wants'", () => {
+    const { subject, html } = buildTradeRequestEmail({
+      ...REQUEST_BASE,
+      kind: "wants",
+      agreed: false,
+    });
+    expect(subject).toBe("Garen wants to trade for Azir, Emperor of the Sands");
+    expect(html).toContain("wants to trade for");
+    expect(html).toContain("Garen");
+    expect(html).toContain("expire 7 days");
+    expect(html).toContain(REQUEST_BASE.sheetUrl);
+    expect(html).toContain(REQUEST_BASE.unsubscribeUrl);
+  });
+
+  it("phrases a giver-initiated offer as 'offers'", () => {
+    const { subject, html } = buildTradeRequestEmail({
+      ...REQUEST_BASE,
+      kind: "offers",
+      agreed: false,
+    });
+    expect(subject).toBe("Garen offers you Azir, Emperor of the Sands");
+    expect(html).toContain("offering you");
+  });
+
+  it("includes the quantity when more than one is requested", () => {
+    const { html } = buildTradeRequestEmail({
+      ...REQUEST_BASE,
+      quantity: 3,
+      kind: "wants",
+      agreed: false,
+    });
+    expect(html).toContain("3× Azir, Emperor of the Sands");
+  });
+
+  it("escapes HTML in user-controlled fields", () => {
+    const { html } = buildTradeRequestEmail({
+      ...REQUEST_BASE,
+      initiatorName: "<script>alert(1)</script>",
+      kind: "wants",
+      agreed: false,
+    });
+    expect(html).not.toContain("<script>alert(1)</script>");
+    expect(html).toContain("&lt;script&gt;");
+  });
+
+  it("renders a 'Reach …' line when the initiator shared a contact", () => {
+    const { html } = buildTradeRequestEmail({
+      ...REQUEST_BASE,
+      kind: "wants",
+      agreed: false,
+      initiatorContact: "Discord: seb#1234",
+    });
+    expect(html).toContain("Reach Garen: Discord: seb#1234");
+  });
+
+  it("omits the contact line when no contact was shared", () => {
+    const { html } = buildTradeRequestEmail({ ...REQUEST_BASE, kind: "wants", agreed: false });
+    expect(html).not.toContain("Reach ");
+  });
+});
+
+describe("buildTradeRequestEmail for an auto-accepted trade", () => {
+  it("tells the recipient an offer is already agreed and how to cancel it", () => {
+    const { subject, html } = buildTradeRequestEmail({
+      ...REQUEST_BASE,
+      kind: "offers",
+      agreed: true,
+    });
+    expect(subject).toBe("Agreed: Garen gives you Azir, Emperor of the Sands");
+    expect(html).toContain("Trade agreed");
+    expect(html).toContain("you accept offers automatically in this group");
+    expect(html).toContain("cancel it");
+    expect(html).not.toContain("accept or decline");
+  });
+
+  it("tells the recipient a request already reserved their card", () => {
+    const { subject, html } = buildTradeRequestEmail({
+      ...REQUEST_BASE,
+      kind: "wants",
+      agreed: true,
+    });
+    expect(subject).toBe("Agreed: Garen gets your Azir, Emperor of the Sands");
+    expect(html).toContain("you accept requests automatically in this group");
+  });
+});
+
+describe("buildCoalescedTradeRequestsEmail with auto-accepted trades", () => {
+  it("lists agreed trades under their own headings and says how many are agreed", () => {
+    const { subject, html } = buildCoalescedTradeRequestsEmail({
+      locale: "en",
+      recipientName: "Riven",
+      senderName: "Garen",
+      unsubscribeUrl: "u",
+      groups: [
+        {
+          groupName: "Playgroup",
+          tradesUrl: "t",
+          requests: [
+            { cardName: "Azir", quantity: 1, kind: "offers", agreed: true },
+            { cardName: "Lux", quantity: 1, kind: "offers", agreed: false },
+            { cardName: "Jinx", quantity: 1, kind: "wants", agreed: true },
+          ],
+        },
+      ],
+    });
+    expect(subject).toBe("Garen started 3 trades with you");
+    expect(html).toContain("New trades");
+    expect(html).toContain("Garen</strong> started 3 trades with you.");
+    expect(html).toContain("Already agreed: 2, because you accept automatically.");
+    expect(html).toContain("Still waiting for your answer: 1.");
+    expect(html).not.toContain("sent you 3 trade requests");
+    expect(html).toContain("Agreed: gives you");
+    expect(html).toContain("Agreed: gets from you");
+    expect(html).toContain("Offers you");
+    expect(html).not.toContain("Wants from you");
+  });
+
+  it("uses the agreed sentence for a single auto-accepted trade", () => {
+    const { subject, html } = buildCoalescedTradeRequestsEmail({
+      locale: "en",
+      recipientName: "Riven",
+      senderName: "Garen",
+      unsubscribeUrl: "u",
+      groups: [
+        {
+          groupName: "Playgroup",
+          tradesUrl: "t",
+          requests: [{ cardName: "Azir", quantity: 1, kind: "offers", agreed: true }],
+        },
+      ],
+    });
+    expect(subject).toBe("Agreed: Garen gives you Azir");
+    expect(html).not.toContain("accept or decline");
+  });
+});
+
+describe("buildCoalescedTradeRequestsEmail", () => {
+  const BASE = {
+    locale: "en" as const,
+    recipientName: "Riven",
+    senderName: "Garen",
+    unsubscribeUrl: "https://openrift.app/api/v1/unsubscribe?token=abc",
+    groups: [
+      {
+        groupName: "Playgroup",
+        tradesUrl: "https://openrift.app/groups/playgroup/trades",
+        requests: [
+          { cardName: "Azir", quantity: 1, kind: "wants" as const, agreed: false },
+          { cardName: "Lux", quantity: 2, kind: "offers" as const, agreed: false },
+        ],
+      },
+    ],
+  };
+
+  it("counts each direction in the subject and groups the body by direction", () => {
+    const { subject, html } = buildCoalescedTradeRequestsEmail(BASE);
+    expect(subject).toBe("Garen wants 1 of your cards and offers you 1");
+    expect(html).toContain("New trade requests");
+    expect(html).toContain("Garen</strong> sent you 2 trade requests");
+    expect(html).not.toContain("more trade requests");
+    expect(html).not.toContain("waiting for you");
+    expect(html).toContain(">Wants from you</p>");
+    expect(html).toContain(">Offers you</p>");
+    expect(html).toContain("<strong>Azir</strong>");
+    expect(html).toContain("<strong>2× Lux</strong>");
+    expect(html).not.toContain("Garen wants your");
+    expect(html).toContain(BASE.groups[0]!.tradesUrl);
+    expect(html).toContain(BASE.unsubscribeUrl);
+  });
+
+  it("omits direction sections that have no requests", () => {
+    const { subject, html } = buildCoalescedTradeRequestsEmail({
+      ...BASE,
+      groups: [
+        {
+          groupName: "Playgroup",
+          tradesUrl: "https://openrift.app/groups/playgroup/trades",
+          requests: [
+            { cardName: "Azir", quantity: 1, kind: "offers", agreed: false },
+            { cardName: "Lux", quantity: 2, kind: "offers", agreed: false },
+          ],
+        },
+      ],
+    });
+    expect(subject).toBe("Garen offers you 2 cards");
+    expect(html).toContain(">Offers you</p>");
+    expect(html).not.toContain(">Wants from you</p>");
+  });
+
+  it("keeps the sender the subject: a single shared group rides on the button, not a header", () => {
+    const { html } = buildCoalescedTradeRequestsEmail(BASE);
+    expect(html).toContain("View the trades in Playgroup");
+    expect(html).not.toContain("In Playgroup");
+  });
+
+  it("labels each block with a muted location line when several groups are involved", () => {
+    const { html } = buildCoalescedTradeRequestsEmail({
+      ...BASE,
+      groups: [
+        {
+          groupName: "Playgroup",
+          tradesUrl: "https://openrift.app/groups/playgroup/trades",
+          requests: [{ cardName: "Azir", quantity: 1, kind: "wants", agreed: false }],
+        },
+        {
+          groupName: "LGS Night",
+          tradesUrl: "https://openrift.app/groups/lgs-night/trades",
+          requests: [{ cardName: "Jinx", quantity: 1, kind: "offers", agreed: false }],
+        },
+      ],
+    });
+    expect(html).toContain("In Playgroup");
+    expect(html).toContain("In LGS Night");
+    expect(html).toContain("View the trades<");
+    expect(html).not.toContain("View the trades in");
+  });
+
+  it("keeps the instant email's sentence form for a single request", () => {
+    const { subject, html } = buildCoalescedTradeRequestsEmail({
+      ...BASE,
+      groups: [
+        {
+          groupName: "G",
+          tradesUrl: "t",
+          requests: [{ cardName: "C", quantity: 1, kind: "wants", agreed: false }],
+        },
+      ],
+    });
+    expect(subject).toBe("Garen wants to trade for C");
+    expect(html).toContain("New trade request");
+    expect(html).toContain("Garen</strong> wants to trade for your <strong>C</strong>.");
+    expect(html).not.toContain(">Wants from you</p>");
+    expect(html).toContain("expire 7 days");
+    expect(html).toContain("View the trades in G");
+  });
+
+  it("falls back to a generic sender label when the name is null", () => {
+    const { subject } = buildCoalescedTradeRequestsEmail({ ...BASE, senderName: null });
+    expect(subject).toBe("A group member wants 1 of your cards and offers you 1");
+  });
+
+  it("escapes HTML in user-controlled fields", () => {
+    const { html } = buildCoalescedTradeRequestsEmail({
+      ...BASE,
+      senderName: "<script>alert(1)</script>",
+    });
+    expect(html).not.toContain("<script>alert(1)</script>");
+    expect(html).toContain("&lt;script&gt;");
+  });
+});
+
+describe("buildTradeStatusUpdateEmail", () => {
+  const BASE = {
+    locale: "en" as const,
+    recipientName: "Riven",
+    actorName: "Garen",
+    unsubscribeUrl: "https://openrift.app/api/v1/unsubscribe?token=abc",
+    groups: [
+      {
+        groupName: "Playgroup",
+        tradesUrl: "https://openrift.app/groups/playgroup/trades",
+        updates: [
+          { cardName: "Azir", quantity: 2, event: "reserved" as const },
+          { cardName: "Lux", quantity: 1, event: "declined" as const },
+          { cardName: "Jinx", quantity: 1, event: "cancelled" as const },
+        ],
+      },
+    ],
+  };
+
+  it("counts each verdict in the subject and groups the body by outcome", () => {
+    const { subject, html } = buildTradeStatusUpdateEmail(BASE);
+    expect(subject).toBe("Garen accepted 1, declined 1, and cancelled 1 of your trades");
+    expect(html).toContain("View the trades in Playgroup");
+    expect(html).not.toContain("In Playgroup");
+    expect(html).toContain("Garen</strong> updated some of your trades");
+    expect(html).toContain(">Accepted</p>");
+    expect(html).toContain(">Declined</p>");
+    expect(html).toContain(">Cancelled</p>");
+    expect(html).toContain("<strong>2× Azir</strong>");
+    expect(html).toContain("<strong>Lux</strong>");
+    expect(html).toContain("<strong>Jinx</strong>");
+    expect(html).not.toContain("Garen accepted your request");
+    expect(html).toContain(BASE.groups[0]!.tradesUrl);
+    expect(html).toContain(BASE.unsubscribeUrl);
+  });
+
+  it("orders the outcome sections accepted, declined, cancelled", () => {
+    const { html } = buildTradeStatusUpdateEmail(BASE);
+    const accepted = html.indexOf(">Accepted</p>");
+    const declined = html.indexOf(">Declined</p>");
+    const cancelled = html.indexOf(">Cancelled</p>");
+    expect(accepted).toBeGreaterThan(-1);
+    expect(accepted).toBeLessThan(declined);
+    expect(declined).toBeLessThan(cancelled);
+  });
+
+  it("omits outcome sections that have no updates", () => {
+    const { subject, html } = buildTradeStatusUpdateEmail({
+      ...BASE,
+      groups: [
+        {
+          groupName: "Playgroup",
+          tradesUrl: "https://openrift.app/groups/playgroup/trades",
+          updates: [
+            { cardName: "Azir", quantity: 2, event: "reserved" },
+            { cardName: "Lux", quantity: 1, event: "reserved" },
+          ],
+        },
+      ],
+    });
+    expect(subject).toBe("Garen accepted 2 of your trades");
+    expect(html).toContain(">Accepted</p>");
+    expect(html).not.toContain(">Declined</p>");
+    expect(html).not.toContain(">Cancelled</p>");
+  });
+
+  it("labels each block with a muted location line when several groups are involved", () => {
+    const { html } = buildTradeStatusUpdateEmail({
+      ...BASE,
+      groups: [
+        {
+          groupName: "Playgroup",
+          tradesUrl: "https://openrift.app/groups/playgroup/trades",
+          updates: [{ cardName: "Azir", quantity: 1, event: "reserved" }],
+        },
+        {
+          groupName: "LGS Night",
+          tradesUrl: "https://openrift.app/groups/lgs-night/trades",
+          updates: [{ cardName: "Jinx", quantity: 1, event: "cancelled" }],
+        },
+      ],
+    });
+    expect(html).toContain("In Playgroup");
+    expect(html).toContain("In LGS Night");
+    expect(html).toContain("View the trades<");
+    expect(html).not.toContain("View the trades in");
+  });
+
+  it("keeps the plain-sentence form for a single update", () => {
+    const { subject, html } = buildTradeStatusUpdateEmail({
+      ...BASE,
+      groups: [
+        {
+          groupName: "G",
+          tradesUrl: "t",
+          updates: [{ cardName: "C", quantity: 1, event: "reserved" }],
+        },
+      ],
+    });
+    expect(subject).toBe("Garen accepted your trade request");
+    expect(html).toContain("Garen</strong> accepted your request for <strong>C</strong>.");
+    expect(html).not.toContain(">Accepted</p>");
+    expect(html).toContain("View the trades in G");
+  });
+
+  it("phrases a single cancellation as a cancellation", () => {
+    const { subject, html } = buildTradeStatusUpdateEmail({
+      ...BASE,
+      groups: [
+        {
+          groupName: "G",
+          tradesUrl: "t",
+          updates: [{ cardName: "C", quantity: 1, event: "cancelled" }],
+        },
+      ],
+    });
+    expect(subject).toBe("Garen cancelled a trade");
+    expect(html).toContain("Garen</strong> cancelled the trade for <strong>C</strong>.");
+  });
+
+  it("falls back to a generic actor label when the name is null", () => {
+    const { subject } = buildTradeStatusUpdateEmail({ ...BASE, actorName: null });
+    expect(subject).toBe("A group member accepted 1, declined 1, and cancelled 1 of your trades");
+  });
+
+  it("escapes HTML in user-controlled fields", () => {
+    const { html } = buildTradeStatusUpdateEmail({
+      ...BASE,
+      actorName: "<script>alert(1)</script>",
+    });
+    expect(html).not.toContain("<script>alert(1)</script>");
+    expect(html).toContain("&lt;script&gt;");
+  });
+});
+
+describe("buildTradeMatchDigestEmail", () => {
+  it("groups matches by counterparty and counts them in the subject", () => {
+    const { subject, html } = buildTradeMatchDigestEmail({
+      locale: "en",
+      recipientName: "Riven",
+      unsubscribeUrl: "https://openrift.app/api/v1/unsubscribe?token=xyz",
+      groups: [
+        {
+          groupName: "Playgroup",
+          tradesUrl: "https://openrift.app/groups/playgroup/trades",
+          matches: [
+            { cardName: "Card A", counterpartyLabel: "Garen" },
+            { cardName: "Card B", counterpartyLabel: "Garen" },
+            { cardName: "Card C", counterpartyLabel: "Lux" },
+          ],
+        },
+      ],
+    });
+    expect(subject).toBe("3 new matches in your trading groups");
+    expect(html).toContain(">Garen has</p>");
+    expect(html).toContain(">Lux has</p>");
+    expect(html).toContain("<strong>Card A</strong>");
+    expect(html).toContain("<strong>Card B</strong>");
+    expect(html).not.toContain("from Garen");
+    expect(html).toContain("View the trades in Playgroup");
+    expect(html).not.toContain("In Playgroup");
+    expect(html).toContain("https://openrift.app/groups/playgroup/trades");
+  });
+
+  it("labels each block with a muted location line when several groups are involved", () => {
+    const { html } = buildTradeMatchDigestEmail({
+      locale: "en",
+      recipientName: "Riven",
+      unsubscribeUrl: "u",
+      groups: [
+        {
+          groupName: "Playgroup",
+          tradesUrl: "t1",
+          matches: [
+            { cardName: "Card A", counterpartyLabel: "Garen" },
+            { cardName: "Card B", counterpartyLabel: "Lux" },
+          ],
+        },
+        {
+          groupName: "LGS Night",
+          tradesUrl: "t2",
+          matches: [{ cardName: "Card C", counterpartyLabel: "Jinx" }],
+        },
+      ],
+    });
+    expect(html).toContain("In Playgroup");
+    expect(html).toContain("In LGS Night");
+    expect(html).toContain("View the trades<");
+    expect(html).not.toContain("View the trades in");
+  });
+
+  it("keeps the plain-sentence form for a single match", () => {
+    const { subject, html } = buildTradeMatchDigestEmail({
+      locale: "en",
+      recipientName: null,
+      unsubscribeUrl: "u",
+      groups: [
+        { groupName: "G", tradesUrl: "t", matches: [{ cardName: "C", counterpartyLabel: "X" }] },
+      ],
+    });
+    expect(subject).toBe("1 new match in your trading groups");
+    expect(html).toContain("X</strong> now has <strong>C</strong> from your wishlist.");
+    expect(html).not.toContain(">X has</p>");
+    expect(html).toContain("View the trades in G");
+  });
+});
+
+describe("localized trade emails", () => {
+  it("translates the instant request email into German", () => {
+    const { subject, html } = buildTradeRequestEmail({
+      ...REQUEST_BASE,
+      locale: "de",
+      kind: "wants",
+      agreed: false,
+    });
+
+    expect(subject).toBe("Garen möchte Azir, Emperor of the Sands tauschen");
+    expect(html).toContain('<html lang="de">');
+    expect(html).toContain("Hallo Riven,");
+    expect(html).toContain("Neue Tauschanfrage");
+    expect(html).toContain("Tausch ansehen");
+    expect(html).toContain("laufen 7 Tage nach dem Versand ab");
+    expect(html).toContain("E-Mails zu Tauschanfragen");
+  });
+
+  it("translates the instant request email into French", () => {
+    const { subject, html } = buildTradeRequestEmail({
+      ...REQUEST_BASE,
+      locale: "fr",
+      kind: "offers",
+      agreed: false,
+    });
+
+    expect(subject).toBe("Garen vous propose Azir, Emperor of the Sands");
+    expect(html).toContain('<html lang="fr">');
+    expect(html).toContain("Bonjour Riven,");
+    expect(html).toContain("Voir l&#39;échange");
+    expect(html).toContain("se désabonner");
+  });
+
+  it("translates the coalesced request subject and its direction headings", () => {
+    const { subject, html } = buildCoalescedTradeRequestsEmail({
+      locale: "de",
+      recipientName: "Riven",
+      senderName: "Garen",
+      unsubscribeUrl: "https://openrift.app/api/v1/unsubscribe?token=abc",
+      groups: [
+        {
+          groupName: "Playgroup",
+          tradesUrl: "https://openrift.app/groups/playgroup/trades",
+          requests: [
+            { cardName: "Azir", quantity: 1, kind: "wants", agreed: false },
+            { cardName: "Lux", quantity: 2, kind: "offers", agreed: false },
+          ],
+        },
+      ],
+    });
+
+    expect(subject).toBe("Garen möchte 1 deiner Karten und bietet dir 1 an");
+    expect(html).toContain(">Möchte von dir</p>");
+    expect(html).toContain(">Bietet dir an</p>");
+    expect(html).toContain("Tausche in Playgroup ansehen");
+  });
+
+  it("translates the status-update verdicts into French", () => {
+    const { subject, html } = buildTradeStatusUpdateEmail({
+      locale: "fr",
+      recipientName: "Riven",
+      actorName: "Garen",
+      unsubscribeUrl: "https://openrift.app/api/v1/unsubscribe?token=abc",
+      groups: [
+        {
+          groupName: "Playgroup",
+          tradesUrl: "https://openrift.app/groups/playgroup/trades",
+          updates: [
+            { cardName: "Azir", quantity: 1, event: "reserved" },
+            { cardName: "Lux", quantity: 1, event: "declined" },
+          ],
+        },
+      ],
+    });
+
+    expect(subject).toBe("Garen a accepté 1 et refusé 1 de vos échanges");
+    expect(html).toContain(">Accepté</p>");
+    expect(html).toContain(">Refusé</p>");
+    expect(html).toContain("Suivi des échanges");
+  });
+
+  it("translates the digest subject and its count wording", () => {
+    const groups = [
+      {
+        groupName: "Playgroup",
+        tradesUrl: "https://openrift.app/groups/playgroup/trades",
+        matches: [
+          { cardName: "Azir", counterpartyLabel: "Garen" },
+          { cardName: "Lux", counterpartyLabel: "Garen" },
+        ],
+      },
+    ];
+
+    const german = buildTradeMatchDigestEmail({
+      locale: "de",
+      recipientName: "Riven",
+      unsubscribeUrl: "u",
+      groups,
+    });
+    const french = buildTradeMatchDigestEmail({
+      locale: "fr",
+      recipientName: "Riven",
+      unsubscribeUrl: "u",
+      groups,
+    });
+
+    expect(german.subject).toBe("2 neue Treffer in deinen Tauschgruppen");
+    expect(german.html).toContain(">Garen hat</p>");
+    expect(german.html).toContain("Tägliche Treffer-Übersicht");
+    expect(french.subject).toBe("2 nouvelles correspondances dans vos groupes d'échange");
+    expect(french.html).toContain(">Garen possède</p>");
+  });
+});
+
+describe("missing card and member names", () => {
+  it("names an unresolved card in the recipient's language", () => {
+    const english = buildTradeRequestEmail({
+      ...REQUEST_BASE,
+      cardName: null,
+      kind: "wants",
+      agreed: false,
+    });
+    const german = buildTradeRequestEmail({
+      ...REQUEST_BASE,
+      locale: "de",
+      cardName: null,
+      kind: "wants",
+      agreed: false,
+    });
+    const french = buildTradeRequestEmail({
+      ...REQUEST_BASE,
+      locale: "fr",
+      cardName: null,
+      kind: "offers",
+      agreed: false,
+    });
+
+    expect(english.subject).toBe("Garen wants to trade for a card");
+    expect(english.html).toContain("<strong>a card</strong>");
+    expect(german.subject).toBe("Garen möchte eine Karte tauschen");
+    expect(german.html).toContain("<strong>eine Karte</strong>");
+    expect(french.subject).toBe("Garen vous propose une carte");
+    expect(french.html).toContain("<strong>une carte</strong>");
+  });
+
+  it("names an unresolved card inside a coalesced list", () => {
+    const { html } = buildCoalescedTradeRequestsEmail({
+      locale: "de",
+      recipientName: "Riven",
+      senderName: "Garen",
+      unsubscribeUrl: "u",
+      groups: [
+        {
+          groupName: "Playgroup",
+          tradesUrl: "t",
+          requests: [
+            { cardName: null, quantity: 1, kind: "wants", agreed: false },
+            { cardName: "Lux", quantity: 2, kind: "offers", agreed: false },
+          ],
+        },
+      ],
+    });
+
+    expect(html).toContain("<strong>eine Karte</strong>");
+    expect(html).not.toContain("a card");
+  });
+
+  it("names an unresolved card in a status update", () => {
+    const { html } = buildTradeStatusUpdateEmail({
+      locale: "fr",
+      recipientName: "Riven",
+      actorName: "Garen",
+      unsubscribeUrl: "u",
+      groups: [
+        {
+          groupName: "Playgroup",
+          tradesUrl: "t",
+          updates: [{ cardName: null, quantity: 1, event: "reserved" }],
+        },
+      ],
+    });
+
+    expect(html).toContain("<strong>une carte</strong>");
+  });
+
+  it("names a counterparty with no display name in the digest", () => {
+    const groups = [
+      {
+        groupName: "Playgroup",
+        tradesUrl: "t",
+        matches: [
+          { cardName: null, counterpartyLabel: null },
+          { cardName: "Lux", counterpartyLabel: null },
+        ],
+      },
+    ];
+
+    const german = buildTradeMatchDigestEmail({
+      locale: "de",
+      recipientName: "Riven",
+      unsubscribeUrl: "u",
+      groups,
+    });
+    const french = buildTradeMatchDigestEmail({
+      locale: "fr",
+      recipientName: "Riven",
+      unsubscribeUrl: "u",
+      groups,
+    });
+
+    expect(german.html).toContain(">Ein Mitglied hat</p>");
+    expect(german.html).toContain("<strong>eine Karte</strong>");
+    expect(french.html).toContain(">Un membre possède</p>");
+    expect(french.html).toContain("<strong>une carte</strong>");
+  });
+
+  it("names both fallbacks in a single-match digest", () => {
+    const { html } = buildTradeMatchDigestEmail({
+      locale: "de",
+      recipientName: "Riven",
+      unsubscribeUrl: "u",
+      groups: [
+        {
+          groupName: "Playgroup",
+          tradesUrl: "t",
+          matches: [{ cardName: null, counterpartyLabel: null }],
+        },
+      ],
+    });
+
+    expect(html).toContain("<strong>Ein Mitglied</strong> hat jetzt <strong>eine Karte</strong>");
+  });
+});

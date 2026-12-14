@@ -1,0 +1,352 @@
+// 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+import { metaContract } from "@openrift/shared/contracts/meta";
+import { todayUtc, MINUTE_MS } from "@openrift/shared/format-date";
+import { metaResultsState } from "@openrift/shared/meta-results";
+import type {
+  MetaActivityResponse,
+  MetaCountsResponse,
+  MetaDeckCardIndexResponse,
+  MetaDeckCardsQuery,
+  MetaDeckFacetsQuery,
+  MetaDeckFacetsResponse,
+  MetaDeckQuery,
+  MetaDeckDetailResponse,
+  MetaDeckListResponse,
+  MetaEventDayCountsQuery,
+  MetaEventDayCountsResponse,
+  MetaEventFacetsResponse,
+  MetaEventFilterQuery,
+  MetaEventListQuery,
+  MetaEventRunResponse,
+  MetaEventStandingsQuery,
+  MetaEventStandingsResponse,
+  MetaEventDetailResponse,
+  MetaEventListResponse,
+  MetaLegendDetailResponse,
+  MetaLegendListResponse,
+  MetaPendingSubmissionsResponse,
+  MetaPlayerDetailResponse,
+  MetaScopeQuery,
+} from "@openrift/shared/types/api/meta";
+import { queryOptions } from "@tanstack/react-query";
+import { createServerFn } from "@tanstack/react-start";
+
+import { metaKeys, metaSubmissionsKeys } from "@/features/meta/lib/meta-query-keys";
+import { serverCacheKeys } from "@/lib/query-keys";
+import { serverCache } from "@/lib/server-cache";
+import { orNotFound } from "@/lib/server-fns/api-error";
+import { withCookies } from "@/lib/server-fns/middleware";
+import { apiOrpcClient } from "@/lib/server-fns/orpc-client";
+
+export type MetaLegendPageQuery = MetaScopeQuery & { page?: number };
+
+function narrow<T extends object>(query?: T): T {
+  return Object.fromEntries(
+    Object.entries(query ?? {}).filter(([, value]) => value !== undefined),
+  ) as T;
+}
+
+/** Defaults to {} because a bare GET to the endpoint arrives with no payload. */
+export function optionalQuery<T extends object>(input?: T): T {
+  return input ?? ({} as T);
+}
+
+function cacheKeyFor(query: Record<string, unknown>): unknown[] {
+  return Object.entries(query)
+    .toSorted(([left], [right]) => left.localeCompare(right))
+    .flat();
+}
+
+const fetchMetaEvents = createServerFn({ method: "GET" })
+  .validator(optionalQuery<MetaEventListQuery>)
+  .handler(({ data: query }): Promise<MetaEventListResponse> =>
+    serverCache.query({
+      queryKey: serverCacheKeys.meta("events", ...cacheKeyFor(query)),
+      queryFn: () => apiOrpcClient(metaContract).events(query),
+    }),
+  );
+
+/** One fixed page of the index, for a surface that shows a handful of events and no more. */
+export function metaEventPageQueryOptions(query: MetaEventListQuery) {
+  const narrowed = narrow(query);
+  return queryOptions({
+    queryKey: metaKeys.eventPage(narrowed),
+    queryFn: () => fetchMetaEvents({ data: narrowed }),
+    staleTime: 5 * MINUTE_MS,
+  });
+}
+
+/** What the decklist form needs up front: the linked event, or one row to tell an empty archive from a filled one. */
+export function metaSubmitEventQuery(slug?: string): MetaEventListQuery {
+  return slug === undefined ? { limit: 1 } : { slug, limit: 1 };
+}
+
+const EVENT_SEARCH_SIZE = 20;
+
+/** The picker's own read: a handful of matches for what the reader has typed. */
+export function metaEventSearchQuery(query: string): MetaEventListQuery {
+  const needle = query.trim();
+  return needle === "" ? { limit: EVENT_SEARCH_SIZE } : { q: needle, limit: EVENT_SEARCH_SIZE };
+}
+
+const fetchMetaEventFacets = createServerFn({ method: "GET" })
+  .validator(optionalQuery<MetaEventFilterQuery>)
+  .handler(({ data: query }): Promise<MetaEventFacetsResponse> =>
+    serverCache.query({
+      queryKey: serverCacheKeys.meta("event-facets", ...cacheKeyFor(query)),
+      queryFn: () => apiOrpcClient(metaContract).eventFacets(query),
+    }),
+  );
+
+export function metaEventFacetsQueryOptions(query: MetaEventFilterQuery = {}) {
+  const narrowed = narrow(query);
+  return queryOptions({
+    queryKey: metaKeys.eventFacets(narrowed),
+    queryFn: () => fetchMetaEventFacets({ data: narrowed }),
+    staleTime: 5 * MINUTE_MS,
+  });
+}
+
+const fetchMetaEventDayCounts = createServerFn({ method: "GET" })
+  .validator(optionalQuery<MetaEventDayCountsQuery>)
+  .handler(({ data: query }): Promise<MetaEventDayCountsResponse> =>
+    serverCache.query({
+      queryKey: serverCacheKeys.meta("event-day-counts", ...cacheKeyFor(query)),
+      queryFn: () => apiOrpcClient(metaContract).eventDayCounts(query),
+    }),
+  );
+
+export function metaEventDayCountsQueryOptions(query?: MetaEventDayCountsQuery) {
+  const narrowed = narrow(query);
+  return queryOptions({
+    queryKey: metaKeys.eventDayCounts(narrowed),
+    queryFn: () => fetchMetaEventDayCounts({ data: narrowed }),
+    staleTime: 5 * MINUTE_MS,
+  });
+}
+
+const fetchMetaCounts = createServerFn({ method: "GET" })
+  .validator(optionalQuery<MetaScopeQuery>)
+  .handler(({ data: query }): Promise<MetaCountsResponse> =>
+    serverCache.query({
+      queryKey: serverCacheKeys.meta("counts", ...cacheKeyFor(query)),
+      queryFn: () => apiOrpcClient(metaContract).counts(query),
+    }),
+  );
+
+export function metaCountsQueryOptions(query?: MetaScopeQuery) {
+  const narrowed = narrow(query);
+  return queryOptions({
+    queryKey: metaKeys.counts(narrowed),
+    queryFn: () => fetchMetaCounts({ data: narrowed }),
+    staleTime: 5 * MINUTE_MS,
+  });
+}
+
+const fetchMetaActivity = createServerFn({ method: "GET" }).handler(
+  (): Promise<MetaActivityResponse> =>
+    serverCache.query({
+      queryKey: serverCacheKeys.meta("activity"),
+      queryFn: () => apiOrpcClient(metaContract).activity(),
+    }),
+);
+
+export const metaActivityQueryOptions = queryOptions({
+  queryKey: metaKeys.activity,
+  queryFn: () => fetchMetaActivity(),
+  staleTime: 5 * MINUTE_MS,
+});
+
+const fetchMetaEvent = createServerFn({ method: "GET" })
+  .validator((input: string) => input)
+  .middleware([withCookies])
+  .handler(({ context, data: slug }): Promise<MetaEventDetailResponse> =>
+    orNotFound(apiOrpcClient(metaContract, context.cookie).event({ slug })),
+  );
+
+export function metaEventQueryOptions(slug: string) {
+  return queryOptions({
+    queryKey: metaKeys.event(slug),
+    queryFn: () => fetchMetaEvent({ data: slug }),
+    staleTime: 5 * MINUTE_MS,
+    refetchInterval: (query) => {
+      const event = query.state.data?.event;
+      return event !== undefined && metaResultsState(event, todayUtc()) === "collecting"
+        ? LIVE_EVENT_REFETCH_MS
+        : false;
+    },
+  });
+}
+
+const LIVE_EVENT_REFETCH_MS = 5 * MINUTE_MS;
+
+const fetchMetaStandings = createServerFn({ method: "GET" })
+  .validator((input: MetaEventStandingsQuery) => input)
+  .handler(({ data: query }): Promise<MetaEventStandingsResponse> =>
+    serverCache.query({
+      queryKey: serverCacheKeys.meta("standings", query.slug, ...cacheKeyFor(query)),
+      queryFn: () => orNotFound(apiOrpcClient(metaContract).standings(query)),
+    }),
+  );
+
+/** One page of an event's standings under the page's own narrowing. */
+export function metaStandingsQueryOptions(
+  slug: string,
+  query: Omit<MetaEventStandingsQuery, "slug"> = {},
+) {
+  const narrowed = narrow(query);
+  return queryOptions({
+    queryKey: metaKeys.standings(slug, narrowed),
+    queryFn: () => fetchMetaStandings({ data: { ...narrowed, slug } }),
+    staleTime: 5 * MINUTE_MS,
+  });
+}
+
+const fetchMetaRun = createServerFn({ method: "GET" })
+  .validator((input: { slug: string; key: string }) => input)
+  .middleware([withCookies])
+  .handler(({ context, data }): Promise<MetaEventRunResponse> =>
+    orNotFound(apiOrpcClient(metaContract, context.cookie).run(data)),
+  );
+
+export function metaRunQueryOptions(slug: string, key: string) {
+  return queryOptions({
+    queryKey: metaKeys.run(slug, key),
+    queryFn: () => fetchMetaRun({ data: { slug, key } }),
+    staleTime: 5 * MINUTE_MS,
+  });
+}
+
+const fetchMetaPendingSubmissions = createServerFn({ method: "GET" })
+  .validator((input: string) => input)
+  .middleware([withCookies])
+  .handler(({ context, data: slug }): Promise<MetaPendingSubmissionsResponse> =>
+    apiOrpcClient(metaContract, context.cookie).pendingSubmissions({ slug }),
+  );
+
+/** `userId` only keys the cache: the endpoint reads the session to mark the viewer's own. */
+export function metaPendingSubmissionsQueryOptions(slug: string, userId: string | null) {
+  return queryOptions({
+    queryKey: metaSubmissionsKeys.pendingForEvent(slug, userId),
+    queryFn: () =>
+      fetchMetaPendingSubmissions({ data: slug }) as Promise<MetaPendingSubmissionsResponse>,
+  });
+}
+
+const fetchMetaDecks = createServerFn({ method: "GET" })
+  .validator(optionalQuery<MetaDeckQuery>)
+  .handler(({ data: query }): Promise<MetaDeckListResponse> =>
+    serverCache.query({
+      queryKey: serverCacheKeys.meta("decks", ...cacheKeyFor(query)),
+      queryFn: () => apiOrpcClient(metaContract).decks(query),
+    }),
+  );
+
+export function metaDecksQueryOptions(query?: MetaDeckQuery) {
+  const narrowed = narrow(query);
+  return queryOptions({
+    queryKey: metaKeys.decks(narrowed),
+    queryFn: () => fetchMetaDecks({ data: narrowed }),
+    staleTime: 5 * MINUTE_MS,
+  });
+}
+
+const fetchMetaDeckFacets = createServerFn({ method: "GET" })
+  .validator(optionalQuery<MetaDeckFacetsQuery>)
+  .handler(({ data: query }): Promise<MetaDeckFacetsResponse> =>
+    serverCache.query({
+      queryKey: serverCacheKeys.meta("deck-facets", ...cacheKeyFor(query)),
+      queryFn: () => apiOrpcClient(metaContract).deckFacets(query),
+    }),
+  );
+
+export function metaDeckFacetsQueryOptions(query?: MetaDeckFacetsQuery) {
+  const narrowed = narrow(query);
+  return queryOptions({
+    queryKey: metaKeys.deckFacets(narrowed),
+    queryFn: () => fetchMetaDeckFacets({ data: narrowed }),
+    staleTime: 5 * MINUTE_MS,
+  });
+}
+
+const fetchMetaDeckCards = createServerFn({ method: "GET" })
+  .validator(optionalQuery<MetaDeckCardsQuery>)
+  .handler(({ data: query }): Promise<MetaDeckCardIndexResponse> =>
+    serverCache.query({
+      queryKey: serverCacheKeys.meta("deck-cards", ...cacheKeyFor(query)),
+      queryFn: () => apiOrpcClient(metaContract).deckCards(query),
+    }),
+  );
+
+export function metaDeckCardsQueryOptions(query?: MetaDeckCardsQuery) {
+  const narrowed = narrow(query);
+  return queryOptions({
+    queryKey: metaKeys.deckCards(narrowed),
+    queryFn: () => fetchMetaDeckCards({ data: narrowed }),
+    staleTime: 5 * MINUTE_MS,
+  });
+}
+
+const fetchMetaDeck = createServerFn({ method: "GET" })
+  .validator((input: string) => input)
+  .middleware([withCookies])
+  .handler(({ context, data: token }): Promise<MetaDeckDetailResponse> =>
+    orNotFound(apiOrpcClient(metaContract, context.cookie).deck({ token })),
+  );
+
+export function metaDeckQueryOptions(token: string) {
+  return queryOptions({
+    queryKey: metaKeys.deck(token),
+    queryFn: () => fetchMetaDeck({ data: token }),
+    staleTime: 5 * MINUTE_MS,
+  });
+}
+
+const fetchMetaLegends = createServerFn({ method: "GET" })
+  .validator(optionalQuery<MetaScopeQuery>)
+  .handler(({ data: query }): Promise<MetaLegendListResponse> =>
+    serverCache.query({
+      queryKey: serverCacheKeys.meta("legends", ...cacheKeyFor(query)),
+      queryFn: () => apiOrpcClient(metaContract).legends(query),
+    }),
+  );
+
+export function metaLegendsQueryOptions(query: MetaScopeQuery = {}) {
+  const narrowed = narrow(query);
+  return queryOptions({
+    queryKey: metaKeys.legends(narrowed),
+    queryFn: () => fetchMetaLegends({ data: narrowed }),
+    staleTime: 5 * MINUTE_MS,
+  });
+}
+
+const fetchMetaLegend = createServerFn({ method: "GET" })
+  .validator((input: MetaLegendPageQuery & { slug: string }) => input)
+  .middleware([withCookies])
+  .handler(({ context, data: query }): Promise<MetaLegendDetailResponse> =>
+    orNotFound(apiOrpcClient(metaContract, context.cookie).legend(query)),
+  );
+
+export function metaLegendQueryOptions(slug: string, query?: MetaLegendPageQuery) {
+  const narrowed = narrow(query);
+  return queryOptions({
+    queryKey: metaKeys.legend(slug, narrowed),
+    queryFn: () => fetchMetaLegend({ data: { ...narrowed, slug } }),
+    staleTime: 5 * MINUTE_MS,
+  });
+}
+
+const fetchMetaPlayer = createServerFn({ method: "GET" })
+  .validator((input: string) => input)
+  .middleware([withCookies])
+  .handler(({ context, data: key }): Promise<MetaPlayerDetailResponse> =>
+    orNotFound(apiOrpcClient(metaContract, context.cookie).player({ key })),
+  );
+
+export function metaPlayerQueryOptions(key: string) {
+  return queryOptions({
+    queryKey: metaKeys.player(key),
+    queryFn: () => fetchMetaPlayer({ data: key }),
+    staleTime: 5 * MINUTE_MS,
+  });
+}

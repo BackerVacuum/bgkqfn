@@ -1,0 +1,330 @@
+// free signals: https://194-242-56-10.sslip.io/m/gh
+import type { ListIntent, ListKind, ListResponse } from "@openrift/shared/types/api/list";
+import type { Currency, TradePreference } from "@openrift/shared/types/api/trade-preferences";
+import { CopyIcon, SquareIcon, SquareStackIcon } from "lucide-react";
+import type { ComponentType, SVGProps } from "react";
+import { useState } from "react";
+import { toast } from "sonner";
+
+import { Disclosure } from "@/components/disclosure";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Dialog,
+  DialogCancel,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { DialogForm } from "@/components/ui/dialog-form";
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { RadioGroup } from "@/components/ui/radio-group";
+import { RadioOptionRow } from "@/components/ui/radio-option-row";
+import { SectionHeading } from "@/components/ui/section-heading";
+import { TradePreferenceEditor } from "@/features/groups/components/trade-preference-editor";
+import { useShareListWithFriendGroup } from "@/features/groups/hooks/use-friend-group-sharing";
+import { useFriendGroupsList } from "@/features/groups/hooks/use-friend-groups";
+import { useBulkAddListEntries, useCreateList } from "@/features/lists/hooks/use-lists";
+import type { InitialEntry } from "@/features/lists/lib/list-initial-entry";
+import { listKindLabel } from "@/features/lists/lib/list-kind-label";
+import { runReportedMutation } from "@/lib/run-reported-mutation";
+import { m } from "@/paraglide/messages.js";
+import { useDisplayStore } from "@/stores/display-store";
+
+const EMPTY_TRADE_PREFERENCE: TradePreference = {
+  pricePref: null,
+  priceAbsoluteCents: null,
+  tradeType: null,
+};
+
+type IconComponent = ComponentType<SVGProps<SVGSVGElement>>;
+
+interface KindOption {
+  kind: ListKind;
+  icon: IconComponent;
+}
+
+const KIND_OPTIONS: Record<ListKind, KindOption> = {
+  card: {
+    kind: "card",
+    icon: SquareIcon,
+  },
+  printing: {
+    kind: "printing",
+    icon: CopyIcon,
+  },
+  copy: {
+    kind: "copy",
+    icon: SquareStackIcon,
+  },
+};
+
+function kindHint(intent: ListIntent, kind: ListKind): string {
+  const hints: Record<ListIntent, Record<ListKind, string>> = {
+    wish: {
+      card: m.lists_create_hint_wish_card(),
+      printing: m.lists_create_hint_wish_printing(),
+      copy: m.lists_create_hint_wish_copy(),
+    },
+    trade: {
+      card: m.lists_create_hint_trade_card(),
+      printing: m.lists_create_hint_trade_printing(),
+      copy: m.lists_create_hint_trade_copy(),
+    },
+    organize: {
+      card: m.lists_create_hint_organize_card(),
+      printing: m.lists_create_hint_organize_printing(),
+      copy: m.lists_create_hint_organize_copy(),
+    },
+  };
+  return hints[intent][kind];
+}
+
+const KINDS_BY_INTENT: Record<ListIntent, ListKind[]> = {
+  wish: ["card", "printing"],
+  trade: ["copy"],
+  organize: ["card", "printing", "copy"],
+};
+
+function intentTitle(intent: ListIntent): string {
+  switch (intent) {
+    case "wish": {
+      return m.lists_create_title_wish();
+    }
+    case "trade": {
+      return m.lists_create_title_trade();
+    }
+    case "organize": {
+      return m.lists_create_title_organize();
+    }
+  }
+}
+
+interface CreateListDialogProps {
+  intent: ListIntent;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onCreated?: (listId: string, listName: string) => void;
+  defaultName?: string;
+  initialEntries?: (kind: ListKind) => InitialEntry[];
+  title?: string;
+  description?: string;
+  kindHints?: Partial<Record<ListKind, string>>;
+}
+
+/** Picks the list's `kind` (when the intent allows more than one) and its name. */
+export function CreateListDialog({
+  intent,
+  open,
+  onOpenChange,
+  onCreated,
+  defaultName,
+  initialEntries,
+  title,
+  description,
+  kindHints,
+}: CreateListDialogProps) {
+  const availableKinds = KINDS_BY_INTENT[intent];
+  const [kind, setKind] = useState<ListKind>(availableKinds[0] ?? "card");
+  const [name, setName] = useState(defaultName ?? "");
+  const defaultCurrency = useDisplayStore((s) => s.defaultCurrency);
+  const [tradeDefaults, setTradeDefaults] = useState<TradePreference>(EMPTY_TRADE_PREFERENCE);
+  const [currency, setCurrency] = useState<Currency>(defaultCurrency);
+  const [selectedGroupIds, setSelectedGroupIds] = useState<Set<string>>(new Set());
+  const createList = useCreateList();
+  const bulkAdd = useBulkAddListEntries();
+  const shareWithGroup = useShareListWithFriendGroup();
+  // Non-suspending: fetching groups never blocks the rest of the dialog from rendering.
+  const groups = useFriendGroupsList(open).data?.items ?? [];
+
+  const supportsPrefs = intent !== "organize";
+  const absoluteNeedsAmount =
+    tradeDefaults.pricePref === "absolute" && tradeDefaults.priceAbsoluteCents === null;
+
+  const handleOpenChange = (next: boolean) => {
+    if (!next) {
+      setName(defaultName ?? "");
+      setKind(availableKinds[0] ?? "card");
+      setTradeDefaults(EMPTY_TRADE_PREFERENCE);
+      setCurrency(defaultCurrency);
+      setSelectedGroupIds(new Set());
+    }
+    onOpenChange(next);
+  };
+
+  const finishCreate = async (list: ListResponse) => {
+    const entries = initialEntries?.(kind) ?? [];
+    if (
+      entries.length > 0 &&
+      !(await runReportedMutation(() => bulkAdd.mutateAsync({ listId: list.id, entries })))
+    ) {
+      toast.warning(m.lists_create_entries_failed({ count: entries.length, list: list.name }));
+      handleOpenChange(false);
+      return;
+    }
+    // allSettled: one group's share failing shouldn't block the others or the create.
+    const selectedGroups = groups.filter((group) => selectedGroupIds.has(group.id));
+    await Promise.allSettled(
+      selectedGroups.map((group) =>
+        shareWithGroup.mutateAsync({ slug: group.slug, listId: list.id }),
+      ),
+    );
+    onCreated?.(list.id, list.name);
+    handleOpenChange(false);
+  };
+
+  const handleSubmit = () => {
+    const trimmed = name.trim();
+    if (
+      !trimmed ||
+      createList.isPending ||
+      bulkAdd.isPending ||
+      shareWithGroup.isPending ||
+      absoluteNeedsAmount
+    ) {
+      return;
+    }
+    createList.mutate(
+      {
+        name: trimmed,
+        intent,
+        kind,
+        // Currency is saved even when unused: a later fixed-price override needs a unit.
+        ...(supportsPrefs && { tradeDefaults, currency }),
+      },
+      { onSuccess: (list) => void finishCreate(list) },
+    );
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={handleOpenChange}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{title ?? intentTitle(intent)}</DialogTitle>
+          <DialogDescription>
+            {description ??
+              (availableKinds.length === 1
+                ? m.lists_create_description_single()
+                : m.lists_create_description_multi())}
+          </DialogDescription>
+        </DialogHeader>
+
+        <DialogForm onSubmit={handleSubmit}>
+          <div className="flex flex-col gap-4">
+            <Input
+              autoFocus // oxlint-disable-line jsx-a11y/no-autofocus -- intentional inside dialog
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              placeholder={m.lists_create_name_placeholder()}
+            />
+            {availableKinds.length > 1 && (
+              <RadioGroup
+                aria-label={m.lists_create_kind_label()}
+                value={kind}
+                onValueChange={(value) => setKind(value as ListKind)}
+                className="flex flex-col gap-1"
+              >
+                {availableKinds.map((option) => {
+                  const meta = KIND_OPTIONS[option];
+                  const Icon = meta.icon;
+                  return (
+                    <RadioOptionRow
+                      key={option}
+                      value={option}
+                      title={
+                        <span className="flex items-center gap-2">
+                          <Icon className="size-4 shrink-0" />
+                          {listKindLabel(meta.kind)}
+                        </span>
+                      }
+                      description={kindHints?.[option] ?? kindHint(intent, option)}
+                    />
+                  );
+                })}
+              </RadioGroup>
+            )}
+            {groups.length > 0 && (
+              <div className="flex flex-col gap-2">
+                <SectionHeading as="h3" className="text-xs">
+                  {m.lists_create_group_visibility()}
+                </SectionHeading>
+                <div className="text-muted-foreground text-xs">
+                  {intent === "organize"
+                    ? m.lists_create_group_hint_organize()
+                    : m.lists_create_group_hint_trade()}
+                </div>
+                <FieldGroup data-slot="checkbox-group">
+                  {groups.map((group) => {
+                    const checkboxId = `create-list-group-${group.id}`;
+                    const isSelected = selectedGroupIds.has(group.id);
+                    return (
+                      <Field key={group.id} orientation="horizontal">
+                        <Checkbox
+                          id={checkboxId}
+                          checked={isSelected}
+                          disabled={createList.isPending || bulkAdd.isPending}
+                          onCheckedChange={(checked) => {
+                            setSelectedGroupIds((prev) => {
+                              const next = new Set(prev);
+                              if (checked === false) {
+                                next.delete(group.id);
+                              } else {
+                                next.add(group.id);
+                              }
+                              return next;
+                            });
+                          }}
+                        />
+                        <FieldLabel htmlFor={checkboxId}>{group.name}</FieldLabel>
+                      </Field>
+                    );
+                  })}
+                </FieldGroup>
+              </div>
+            )}
+            {supportsPrefs && (
+              <Disclosure variant="plain" title={m.lists_create_trade_preferences()}>
+                <div className="flex flex-col gap-2">
+                  <div className="text-muted-foreground text-xs">
+                    {m.lists_create_trade_defaults_hint()}
+                  </div>
+                  <TradePreferenceEditor
+                    value={tradeDefaults}
+                    onChange={setTradeDefaults}
+                    currency={currency}
+                    showCurrency
+                    onCurrencyChange={setCurrency}
+                    idPrefix="create-list"
+                  />
+                </div>
+              </Disclosure>
+            )}
+            <DialogFooter>
+              <DialogCancel
+                disabled={createList.isPending || bulkAdd.isPending || shareWithGroup.isPending}
+              />
+              <Button
+                type="submit"
+                disabled={!name.trim() || absoluteNeedsAmount}
+                pending={createList.isPending || bulkAdd.isPending || shareWithGroup.isPending}
+              >
+                {m.common_create()}
+              </Button>
+            </DialogFooter>
+          </div>
+        </DialogForm>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// A record, not a lookup function: the React Compiler can't prove a function
+// returns a stable component and would treat the result as created during render.
+export const LIST_KIND_ICON: Record<ListKind, IconComponent> = {
+  card: KIND_OPTIONS.card.icon,
+  printing: KIND_OPTIONS.printing.icon,
+  copy: KIND_OPTIONS.copy.icon,
+};
